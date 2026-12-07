@@ -44,7 +44,7 @@ else:
 wait_log(r"(Document picker requested)","EasyComposer")
 for _ in range(15):
     activities=adb("shell","dumpsys","activity","activities")
-    if re.search(r"(?:mResumedActivity|topResumedActivity).*documentsui",activities,re.I):break
+    if re.search(r"(?:mResumedActivity|topResumedActivity).*documentsui",activities,re.I) or re.search(r"mCurrentFocus.*documentsui",adb("shell","dumpsys","window"),re.I):break
     time.sleep(1)
 else:
     raise RuntimeError("System document picker did not become active")

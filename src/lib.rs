@@ -523,8 +523,8 @@ impl Easy {
                 {
                     let marker=egui::Id::new(("device-layout-log",&k));
                     if !ui.ctx().data(|d|d.get_temp::<bool>(marker).unwrap_or(false)){
-                        let center=response.rect.center()*ui.ctx().pixels_per_point();
-                        android_log(&format!("Device row at {},{}",center.x.round() as i32,center.y.round() as i32));
+                        let center=response.rect.center();let p=ui.ctx().pixels_per_point();
+                        android_log(&format!("Device row at {},{}",(center.x*p).round() as i32,(center.y*p).round() as i32));
                         ui.ctx().data_mut(|d|d.insert_temp(marker,true));
                     }
                 }

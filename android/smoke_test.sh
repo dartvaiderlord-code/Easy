@@ -2,6 +2,9 @@
 set -euo pipefail
 trap 'adb logcat -d -v threadtime > android-startup.log || true' EXIT
 adb install -r "$1"
+# Notification permission must not cover the chat in the interaction test.
+adb shell pm grant org.easy.lan android.permission.POST_NOTIFICATIONS
+adb shell settings put secure show_ime_with_hard_keyboard 1
 adb logcat -c
 adb shell am start -W -n org.easy.lan/.EasyActivity
 for i in $(seq 1 30); do
