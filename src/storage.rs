@@ -3,17 +3,23 @@ use std::{fs, io::{self, Write}, path::{Path, PathBuf}, time::{SystemTime, UNIX_
 use crate::net::Peer;
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct Settings { pub dark: bool, pub unlimited: bool, pub limit: u32, pub avatar: u8 }
+pub struct Settings { pub dark: bool, pub unlimited: bool, pub limit: u32, pub avatar: u8, pub auto_accept: bool, pub tray: bool, pub autostart: bool }
 impl Default for Settings {
-    fn default() -> Self { Self { dark: true, unlimited: true, limit: 100, avatar: 0 } }
+    fn default() -> Self { Self { dark: true, unlimited: true, limit: 100, avatar: 0, auto_accept: false, tray: true, autostart: false } }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Content { Text(String), File { name: String, path: PathBuf, len: u64 } }
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Message { pub content: Content, pub mine: bool, pub time: u64 }
+pub struct Message { pub content: Content, pub mine: bool, pub time: u64, #[serde(default)] pub id: Option<String>, #[serde(default)] pub pending: bool }
 impl Message {
     pub fn new(content: Content, mine: bool) -> Self {
-        Self { content, mine, time: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
+        Self { content, mine, time: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(), id: None, pending: false }
+    }
+    pub fn queued(text: String) -> Self {
+        let mut m = Self::new(Content::Text(text), true);
+        m.id = Some(uuid::Uuid::new_v4().to_string());
+        m.pending = true;
+        m
     }
     pub fn summary(&self) -> &str { match &self.content { Content::Text(t) => t, Content::File { name, .. } => name } }
 }
@@ -35,11 +41,19 @@ pub fn save<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn queue_round_trip_and_legacy() {
+        let m = Message::queued("hello".into());
+        let decoded: Message = serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
+        assert!(decoded.pending);
+        assert_eq!(m.id, decoded.id);
+        let legacy: Message = serde_json::from_str(r#"{"content":{"Text":"old"},"mine":true,"time":1}"#).unwrap();
+        assert!(!legacy.pending && legacy.id.is_none());
+    }
     #[test] fn settings_round_trip() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        let s = Settings { dark: false, unlimited: false, limit: 333, avatar: 2 };
+        let s = Settings { dark: false, unlimited: false, limit: 333, avatar: 2, ..Settings::default() };
         save(&path, &s).unwrap();
         assert!(load::<Settings>(&path).unwrap() == s);
         save(&path, &Settings::default()).unwrap();

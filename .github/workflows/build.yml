@@ -79,7 +79,7 @@ jobs:
           test -f "$APK"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$APK"
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c 4 "$APK"
-          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | grep "launchable-activity: name=\x27org.easy.lan.EasyActivity\x27"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | grep -F "launchable-activity: name='org.easy.lan.EasyActivity'"
           unzip -t "$APK" | tail -1
           ls -lh "$APK"
       - uses: actions/upload-artifact@v4

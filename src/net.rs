@@ -25,16 +25,18 @@ struct Beacon { magic: String, who: Identity }
 #[derive(Serialize, Deserialize)]
 struct Header { magic: String, who: Identity, body: Body }
 #[derive(Serialize, Deserialize)]
-enum Body { Text(String), File { name: String, len: u64 } }
+enum Body { Text(String), QueuedText { id: String, text: String }, File { name: String, len: u64 } }
 pub enum Event {
     Seen(Peer),
     Message(Peer, String, bool),
+    QueuedReceived { peer: Peer, id: String, text: String, reply: SyncSender<bool> },
+    Delivery { peer: String, id: String, ok: bool },
     Attachment { peer: Peer, name: String, path: PathBuf, len: u64, mine: bool },
     Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> },
     Progress { peer: String, done: u64, total: u64, mbps: f64 },
     Error(String),
 }
-pub struct Network { stop: Arc<AtomicBool>, pub who: Identity, shared_who: Arc<RwLock<Identity>>, tx: SyncSender<Event> }
+pub struct Network { stop: Arc<AtomicBool>, pub who: Identity, shared_who: Arc<RwLock<Identity>>, auto_accept: Arc<AtomicBool>, tx: SyncSender<Event> }
 impl Drop for Network { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); } }
 fn invalid(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, s) }
 fn valid(w: &Identity) -> bool { Uuid::parse_str(&w.id).is_ok() && !w.name.is_empty() && w.name.len() <= 128 }
@@ -96,7 +98,7 @@ fn copy_stream(mut r: impl Read, mut w: impl Write, len: u64, limit: u32,
     }
     w.flush()
 }
-fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, own: &str) -> io::Result<()> {
+fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, own: &str, auto_accept: &AtomicBool) -> io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(30)))?;
     s.set_write_timeout(Some(Duration::from_secs(30)))?;
     let h = read_header(&mut s)?;
@@ -108,12 +110,22 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
             tx.try_send(Event::Message(peer, text, false)).map_err(|_| invalid("Receiver busy"))?;
             s.write_all(&[1])?;
         }
+        Body::QueuedText { id, text } => {
+            if Uuid::parse_str(&id).is_err() || text.is_empty() || text.len() > TEXT_MAX { return Err(invalid("Invalid message")); }
+            let (reply, rx) = mpsc::sync_channel(1);
+            tx.try_send(Event::QueuedReceived { peer, id, text, reply }).map_err(|_| invalid("Receiver busy"))?;
+            // ACK only after the receiving application has persisted the message.
+            let ok = rx.recv_timeout(Duration::from_secs(15)).unwrap_or(false);
+            s.write_all(&[u8::from(ok)])?;
+        }
         Body::File { name, len } => {
             if !safe_name(&name) || len > FILE_MAX { return Err(invalid("Invalid file metadata")); }
-            let (reply, rx) = mpsc::sync_channel(1);
-            tx.try_send(Event::Offer { peer: peer.clone(), name: name.clone(), len, reply }).map_err(|_| invalid("Receiver busy"))?;
-            if !rx.recv_timeout(Duration::from_secs(90)).unwrap_or(false) {
-                s.write_all(&[0])?; return Ok(());
+            if !auto_accept.load(Ordering::Relaxed) {
+                let (reply, rx) = mpsc::sync_channel(1);
+                tx.try_send(Event::Offer { peer: peer.clone(), name: name.clone(), len, reply }).map_err(|_| invalid("Receiver busy"))?;
+                if !rx.recv_timeout(Duration::from_secs(90)).unwrap_or(false) {
+                    s.write_all(&[0])?; return Ok(());
+                }
             }
             fs::create_dir_all(dir)?;
             let id = Uuid::new_v4();
@@ -135,13 +147,14 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
     Ok(())
 }
 impl Network {
-    pub fn start(who: Identity, dir: PathBuf, tx: SyncSender<Event>) -> io::Result<Self> {
+    pub fn start(who: Identity, dir: PathBuf, tx: SyncSender<Event>, accept: bool) -> io::Result<Self> {
         let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
         udp.set_broadcast(true)?;
         udp.set_read_timeout(Some(Duration::from_millis(500)))?;
         let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
         tcp.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
+        let auto_accept = Arc::new(AtomicBool::new(accept));
         let shared_who = Arc::new(RwLock::new(who.clone()));
         let (st, t, w) = (stop.clone(), tx.clone(), shared_who.clone());
         thread::spawn(move || {
@@ -162,7 +175,7 @@ impl Network {
                 }
             }
         });
-        let (st, t, own) = (stop.clone(), tx.clone(), who.id.clone());
+        let (st, t, own, accept) = (stop.clone(), tx.clone(), who.id.clone(), auto_accept.clone());
         thread::spawn(move || {
             let active = Arc::new(AtomicUsize::new(0));
             while !st.load(Ordering::Relaxed) {
@@ -170,9 +183,9 @@ impl Network {
                     Ok((s, addr)) => {
                         if active.load(Ordering::Relaxed) >= 8 { continue; }
                         active.fetch_add(1, Ordering::Relaxed);
-                        let (t, dir, own, a) = (t.clone(), dir.clone(), own.clone(), active.clone());
+                        let (t, dir, own, a, accept) = (t.clone(), dir.clone(), own.clone(), active.clone(), accept.clone());
                         thread::spawn(move || {
-                            if let Err(e) = incoming(s, addr.ip(), &t, &dir, &own) { report(&t, e); }
+                            if let Err(e) = incoming(s, addr.ip(), &t, &dir, &own, &accept) { report(&t, e); }
                             a.fetch_sub(1, Ordering::Relaxed);
                         });
                     }
@@ -181,7 +194,20 @@ impl Network {
                 }
             }
         });
-        Ok(Self { stop, who, shared_who, tx })
+        Ok(Self { stop, who, shared_who, auto_accept, tx })
+    }
+    pub fn set_auto_accept(&self, value: bool) { self.auto_accept.store(value, Ordering::Relaxed); }
+    pub fn send_queued(&self, peer: Peer, id: String, text: String) {
+        let (who, tx) = (self.who.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let ok = (|| -> io::Result<()> {
+                let mut s = connect(&peer)?;
+                s.set_read_timeout(Some(Duration::from_secs(20)))?;
+                send_header(&mut s, who, Body::QueuedText { id: id.clone(), text })?;
+                ack(&mut s)
+            })().is_ok();
+            let _ = tx.send(Event::Delivery { peer: peer.who.id, id, ok });
+        });
     }
     pub fn rename(&mut self, dir: &Path, name: &str) -> io::Result<()> {
         let next = Identity { id: self.who.id.clone(), name: name.trim().to_owned() };
