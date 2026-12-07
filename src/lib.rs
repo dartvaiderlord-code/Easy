@@ -505,7 +505,7 @@ impl Easy {
             for k in keys{
                 let c=&self.chats[&k];let connected=online(c);let selected=self.selected.as_ref()==Some(&k);
                 let subtitle:String=c.messages.last().map(|m|m.summary().chars().take(38).collect()).unwrap_or_default();
-                let color=if selected {if self.dark{Color32::from_rgb(66,57,30)}else{Color32::from_rgb(231,241,199)}} else if self.dark{Color32::from_rgb(31,31,34)}else{Color32::from_rgb(240,242,245)};
+                let color=if selected {if self.dark{Color32::from_rgb(66,57,30)}else{Color32::from_rgb(231,241,199)}} else if self.dark{Color32::from_rgb(48,48,51)}else{Color32::from_rgb(240,242,245)};
                 let frame=egui::Frame::new().fill(color).corner_radius(15).inner_margin(10);
                 let response=frame.show(ui,|ui|{
                     ui.set_min_width((ui.available_width()-2.0).max(0.0));
@@ -863,8 +863,8 @@ impl Easy {
                     let max=(ui.available_width()*0.76-16.0).clamp(80.0,420.0);
                     let bubble_width=match &message.content{
                         Content::Text(text)=>{
-                            let width=ui.painter().layout_no_wrap(text.clone(),egui::TextStyle::Body.resolve(ui.style()),Color32::WHITE).size().x;
-                            width.max(62.0).min(max)
+                            let width=ui.painter().layout_no_wrap(text.clone(),egui::FontId::proportional(17.0),Color32::WHITE).size().x;
+                            (width+48.0).min(max).max(62.0)
                         },
                         Content::File{name,path,..} if matches!(Kind::from_name(name),Kind::Photo|Kind::Video)=>{
                             self.inline_cache.dimensions(path,max).x.max(62.0)
@@ -875,29 +875,33 @@ impl Easy {
                         }
                     };
                     ui.with_layout(layout, |ui| {
-                        let fill=if mine{Color32::from_rgb(255,221,61)}else if self.dark{Color32::from_rgb(43,43,46)}else{Color32::from_rgb(234,237,242)};
+                        let fill=if mine{Color32::from_rgb(255,221,61)}else if self.dark{Color32::from_rgb(67,67,71)}else{Color32::from_rgb(234,237,242)};
                         let ink=if mine{Color32::from_rgb(28,38,19)}else if self.dark{Color32::from_rgb(237,240,245)}else{Color32::from_rgb(28,34,43)};
                         let media=matches!(&message.content,Content::File{name,..} if matches!(Kind::from_name(name),Kind::Photo|Kind::Video));
-                        let padding=if media{3.0}else{8.0};
+                        let padding=if media{0.0}else{6.0};
                         let card=ui.allocate_ui_with_layout(egui::vec2(bubble_width+padding*2.0,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
                         ui.set_width(bubble_width+padding*2.0);
-                        egui::Frame::new().fill(fill).corner_radius(15).inner_margin(if media{3}else{8}).show(ui, |ui| {
+                        egui::Frame::new().fill(if media{Color32::TRANSPARENT}else{fill}).corner_radius(12).inner_margin(if media{0}else{6}).show(ui, |ui| {
+                            let ink=if media{if self.dark{Color32::from_rgb(222,222,225)}else{Color32::from_rgb(75,75,78)}}else{ink};
                             ui.visuals_mut().override_text_color=Some(ink);
+                            ui.spacing_mut().item_spacing.y=2.0;
                             ui.set_width(bubble_width);
                             match &message.content {
                                 Content::Text(text) => {
-                                    ui.vertical(|ui| {
-                                        ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap());
+                                    let w=ui.painter().layout_no_wrap(text.clone(),egui::FontId::proportional(17.0),ink).size().x;
+                                    if w+48.0<=bubble_width{
                                         ui.horizontal(|ui|{
+                                            ui.label(RichText::new(text).size(17.0).color(ink));
                                             ui.label(RichText::new(chat_ui::time_label(message.time)).color(ink).size(10.0));
-                                            if message.mine&&message.id.is_some(){
-                                                let(r,_)=ui.allocate_exact_size(egui::vec2(17.0,11.0),egui::Sense::hover());
-                                                let p=ui.painter();let st=egui::Stroke::new(1.5,ink);let c=r.center();
-                                                if message.pending{p.circle_stroke(c,4.0,st);p.line(vec![c+egui::vec2(0.0,-3.0),c,c+egui::vec2(2.0,1.0)],st);}
-                                                else{for x in [-3.0,3.0]{p.line(vec![c+egui::vec2(x-4.0,0.0),c+egui::vec2(x-1.0,3.0),c+egui::vec2(x+5.0,-4.0)],st);}}
-                                            }
+                                            if message.mine&&message.id.is_some(){chat_ui::delivery(ui,message.pending,ink);}
                                         });
-                                    });
+                                    }else{
+                                        ui.add(egui::Label::new(RichText::new(text).size(17.0).color(ink)).wrap());
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                                            if message.mine&&message.id.is_some(){chat_ui::delivery(ui,message.pending,ink);}
+                                            ui.label(RichText::new(chat_ui::time_label(message.time)).color(ink).size(10.0));
+                                        });
+                                    }
                                 }
                                 Content::File { name, path, len } => {
                                     ui.vertical(|ui| {
@@ -1257,10 +1261,10 @@ fn avatar_color(i: u8) -> Color32 {
 fn accent(dark: bool) -> Color32 { if dark { Color32::from_rgb(246, 221, 78) } else { Color32::from_rgb(135, 105, 0) } }
 fn apply_theme(ctx:&egui::Context,dark:bool){
     let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
-    v.panel_fill=if dark{Color32::from_rgb(19,19,21)}else{Color32::from_rgb(250,251,252)};
-    v.window_fill=if dark{Color32::from_rgb(32,32,35)}else{Color32::WHITE};
+    v.panel_fill=if dark{Color32::from_rgb(38,38,41)}else{Color32::from_rgb(250,251,252)};
+    v.window_fill=if dark{Color32::from_rgb(51,51,55)}else{Color32::WHITE};
     v.override_text_color=Some(if dark{Color32::from_rgb(235,238,244)}else{Color32::from_rgb(29,34,44)});
-    v.widgets.inactive.bg_fill=if dark{Color32::from_rgb(38,38,42)}else{Color32::from_rgb(234,237,242)};
+    v.widgets.inactive.bg_fill=if dark{Color32::from_rgb(60,60,64)}else{Color32::from_rgb(234,237,242)};
     v.widgets.hovered.bg_fill=if dark{Color32::from_rgb(53,53,57)}else{Color32::from_rgb(220,225,230)};
     v.widgets.noninteractive.fg_stroke.color=if dark{Color32::from_rgb(174,184,197)}else{Color32::from_rgb(89,101,115)};
     v.extreme_bg_color=v.widgets.inactive.bg_fill;

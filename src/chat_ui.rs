@@ -6,7 +6,7 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let v=if !enabled {&ui.visuals().widgets.noninteractive} else {ui.style().interact(&response)};
     let p=ui.painter();
     let dark=ui.visuals().dark_mode;
-    let bg=if name=="send" {Color32::from_rgb(255,221,61)} else if response.hovered() {if dark {Color32::from_rgb(48,53,62)} else {Color32::from_rgb(225,229,234)}} else if dark {Color32::from_rgb(34,39,47)} else {Color32::from_rgb(237,239,243)};
+    let bg=if name=="send" {Color32::from_rgb(255,221,61)} else if response.hovered() {if dark {Color32::from_rgb(75,75,79)} else {Color32::from_rgb(225,229,234)}} else if dark {Color32::from_rgb(60,60,64)} else {Color32::from_rgb(237,239,243)};
     p.circle_filled(rect.center(),19.0,bg);
     let color=if name=="send" {Color32::from_rgb(29,34,19)} else if dark {Color32::from_rgb(230,234,240)} else {v.fg_stroke.color};
     let c=rect.center();
@@ -35,19 +35,27 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     response
 }
 
-enum Thumb { Loading, Ready(egui::TextureHandle), Missing }
+enum Thumb { Loading, Ready(egui::TextureHandle), Animated{texture:egui::TextureHandle,frames:Vec<(image::RgbaImage,u64)>,start:std::time::Instant,index:usize}, Missing }
+fn color_image(img:&image::RgbaImage)->egui::ColorImage{egui::ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw())}
 pub struct InlineCache {
     entries: HashMap<PathBuf,Thumb>, order: VecDeque<PathBuf>,
-    tx:mpsc::Sender<(PathBuf,Option<image::RgbaImage>)>, rx:mpsc::Receiver<(PathBuf,Option<image::RgbaImage>)>,
+    tx:mpsc::Sender<(PathBuf,Option<media::Preview>)>, rx:mpsc::Receiver<(PathBuf,Option<media::Preview>)>,
     active:usize,
     #[cfg(target_os="android")]
     video_pending:Vec<(PathBuf,PathBuf,std::time::Instant)>,
 }
 impl InlineCache {
     pub fn new()->Self {let(tx,rx)=mpsc::channel();Self{entries:HashMap::new(),order:VecDeque::new(),tx,rx,active:0,#[cfg(target_os="android")] video_pending:Vec::new()}}
-    fn insert_result(&mut self,ctx:&egui::Context,path:PathBuf,img:Option<image::RgbaImage>) {
+    fn insert_result(&mut self,ctx:&egui::Context,path:PathBuf,img:Option<media::Preview>) {
         if !self.entries.contains_key(&path) {return;}
-        let v=img.map(|img| Thumb::Ready(ctx.load_texture(format!("inline:{}",path.display()),egui::ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw()),egui::TextureOptions::LINEAR))).unwrap_or(Thumb::Missing);
+        let v=match img{
+            Some(media::Preview::Still(img))=>Thumb::Ready(ctx.load_texture(format!("inline:{}",path.display()),color_image(&img),egui::TextureOptions::LINEAR)),
+            Some(media::Preview::Animated(frames))=>{
+                let texture=ctx.load_texture(format!("gif:{}",path.display()),color_image(&frames[0].0),egui::TextureOptions::LINEAR);
+                Thumb::Animated{texture,frames,start:std::time::Instant::now(),index:0}
+            },
+            None=>Thumb::Missing
+        };
         self.entries.insert(path,v);
     }
     pub fn poll(&mut self,ctx:&egui::Context) {
@@ -60,7 +68,7 @@ impl InlineCache {
                 let fail=out.with_extension("fail");
                 if out.is_file() || fail.is_file() || t.elapsed()>std::time::Duration::from_secs(60) {
                     let(path,out,_)=self.video_pending.swap_remove(i);
-                    let img=media::image(&out,360).ok();
+                    let img=media::image(&out,360).ok().map(media::Preview::Still);
                     let _=std::fs::remove_file(&out);let _=std::fs::remove_file(fail);
                     self.active=self.active.saturating_sub(1);self.insert_result(ctx,path,img);
                 } else {i+=1;}
@@ -70,7 +78,7 @@ impl InlineCache {
     pub fn dimensions(&self,path:&Path,max:f32)->Vec2 {
         let max=max.clamp(40.0,265.0);
         match self.entries.get(path){
-            Some(Thumb::Ready(t))=>{let s=t.size_vec2();s*(max/s.x).min(300.0/s.y)},
+            Some(Thumb::Ready(t)|Thumb::Animated{texture:t,..})=>{let s=t.size_vec2();s*(max/s.x).min(300.0/s.y)},
             _=>Vec2::new(max,max*0.68)
         }
     }
@@ -93,7 +101,7 @@ impl InlineCache {
                 self.entries.insert(key.clone(),Thumb::Loading);self.order.push_back(key.clone());
                 if kind==Kind::Photo {
                     let tx=self.tx.clone();self.active+=1;
-                    std::thread::spawn(move||{let img=media::image(&key,360).ok();let _=tx.send((key,img));});
+                    std::thread::spawn(move||{let img=media::preview(&key).ok();let _=tx.send((key,img));});
                 } else {
                     #[cfg(target_os="android")]
                     {
@@ -109,12 +117,20 @@ impl InlineCache {
                 }
             }
         }
-        let p=ui.painter();p.rect_filled(r,9.0,Color32::from_rgb(35,42,50));
-        if let Some(Thumb::Ready(t))=self.entries.get(path) {
+        if let Some(Thumb::Animated{texture,frames,start,index})=self.entries.get_mut(path){
+            let total=frames.last().map(|f|f.1).unwrap_or(1).max(1);
+            let elapsed=(start.elapsed().as_millis() as u64)%total;
+            let next=frames.partition_point(|f|f.1<=elapsed).min(frames.len()-1);
+            if *index!=next{texture.set(color_image(&frames[next].0),egui::TextureOptions::LINEAR);*index=next;}
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis((frames[next].1-elapsed).max(1)));
+        }
+        let p=ui.painter();
+        if let Some(Thumb::Ready(t)|Thumb::Animated{texture:t,..})=self.entries.get(path) {
             let size=t.size_vec2();let factor=(r.width()/size.x).min(r.height()/size.y);
             let dst=egui::Rect::from_center_size(r.center(),size*factor);
             p.image(t.id(),dst,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.0,1.0)),Color32::WHITE);
         } else {
+            p.rect_filled(r,9.0,Color32::from_rgb(57,57,60));
             p.text(r.center(),egui::Align2::CENTER_CENTER,if kind==Kind::Video {"Видео"} else {"Фото"},egui::FontId::proportional(14.0),Color32::LIGHT_GRAY);
         }
         if kind==Kind::Video {
