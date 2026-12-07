@@ -74,3 +74,8 @@ CI: emulator smoke test now injects a synthetic LAN text peer, opens its chat, c
 
 ## 0.9.3 — touch targets, compact bubbles and attachment actions
 - Android reserves a minimum safe area even when OEM insets report zero. Lemon yellow/neutral charcoal theme. Chat bubble width determined by measured text or thumbnail aspect ratio instead of full-width RTL child. Media tap opens an external image viewer using a read-only URI-granted private attachment provider; other files tap-to-export on Android, tap-to-open on desktop. Audio/video retain playback controls. Staged screenshots can be submitted without reopening the editor. CI tests attachment picker before keyboard focus and again inside native composer. Real-device verification pending; the conservative inset floor may add extra padding on already-inset surfaces. No network changes.
+
+## 0.9.4 — единый Android-композер и GIF
+- Android: единственная нативная панель с кнопками вложения, записи и отправки, видимая сразу в личном чате. Rust только резервирует место. Клавиатура открывается при касании поля; после отправки редактор остаётся. Поведение OEM требует проверки.
+- GIF определяются как фото, показываются в чате и галерее; анимация с ограничением до 90 кадров, 30 секунд и 3 МиБ уменьшенных кадров на GIF, иначе первый кадр. Декодирование асинхронно, перерисовка только видимых анимаций, исходники не меняются. Тест GIF добавлен.
+- Светлее графитовый фон, фото и видео без цветного пузыря, компактный текст 17 pt, время в той же строке для коротких сообщений. Системные отступы сохранены, протокол не менялся.

@@ -847,7 +847,7 @@ impl Easy {
         }
         if self.show_files{if ui.button("Показать все сообщения").clicked(){self.show_files=false;}}
         let filter = self.chat_search.trim().to_lowercase();
-        let room = (ui.available_height() - 54.0 - if self.progress.contains_key(&id) {24.0}else{0.0}).max(24.0);
+        let room = (ui.available_height() - (if cfg!(target_os="android"){60.0}else{54.0}) - if self.progress.contains_key(&id) {24.0}else{0.0}).max(24.0);
         let mut preview_request = None;
         let mut play_request = None;
         let mut file_request:Option<(String,PathBuf)>=None;
@@ -980,60 +980,23 @@ impl Easy {
             ui.add(egui::ProgressBar::new(if *total == 0 { 1.0 } else { *done as f32 / *total as f32 }).text(format!("{:.1} Мбит/с", mbps)));
         }
         #[cfg(target_os="android")]
-        if self.composer_open {
-            // Reserve the same row but let the focusable native editor draw it.
-            // Keeping composer_rect prevents the end-of-frame sync dismissing it.
-            let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),42.0),egui::Sense::hover());
+        {
+            // Reserve space for the only native composer; no Rust buttons or placeholder.
+            let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),48.0),egui::Sense::hover());
             self.composer_rect=Some(r);
-            return;
         }
+        #[cfg(not(target_os="android"))]
         ui.horizontal(|ui|{
-            let plus=chat_ui::icon(ui,"plus",true);
-            #[cfg(target_os="android")]
-            if ui.ctx().data(|d|d.get_temp::<egui::Rect>(egui::Id::new("plus-log")))!=Some(plus.rect){
-                ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("plus-log"),plus.rect));
-                let c=plus.rect.center();let p=ui.ctx().pixels_per_point();
-                android_log(&format!("Composer plus at {},{}",(c.x*p).round() as i32,(c.y*p).round() as i32));
-            }
-            if plus.clicked(){
-                #[cfg(not(target_os="android"))]
+            if chat_ui::icon(ui,"plus",true).clicked(){
                 if let Some(paths)=rfd::FileDialog::new().pick_files(){self.send_files(&id,paths);}
-                #[cfg(target_os="android")]
-                self.pick_android(id.clone());
             }
             let width=(ui.available_width()-96.0).max(35.0);
-            #[cfg(target_os="android")]
-            {
-                let(r,click)=ui.allocate_exact_size(egui::vec2(width,42.0),egui::Sense::click());
-                ui.painter().rect_filled(r,21.0,ui.visuals().widgets.inactive.bg_fill);
-                let label=if self.composer_staged>0{format!("Фото: {} · нажмите для отправки",self.composer_staged)}else if self.draft.is_empty(){"Сообщение".into()}else{self.draft.chars().take(64).collect::<String>()};
-                ui.painter().with_clip_rect(r.shrink(5.0)).text(r.left_center()+egui::vec2(12.0,0.0),egui::Align2::LEFT_CENTER,label,egui::FontId::proportional(14.0),ui.visuals().text_color());
-                self.composer_rect=Some(r);
-                if click.clicked(){
-                    if let Some(app)=&self.android_app{
-                        if let Err(e)=android_files::composer_focus(app,&id,&self.draft){self.status=e;}
-                    }
-                }
-            }
-            #[cfg(not(target_os="android"))]
             let input=ui.add_sized([width,42.0],egui::TextEdit::singleline(&mut self.draft).hint_text("Сообщение").margin(egui::vec2(12.0,10.0)));
-            #[cfg(any(target_os="android",target_os="windows"))]
+            #[cfg(target_os="windows")]
             if chat_ui::icon(ui,"mic",connected).on_hover_text("Голосовое сообщение").clicked(){self.voice(id.clone());}
-            #[cfg(not(target_os="android"))]
             let enter=input.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
-            #[cfg(target_os="android")]
-            let enter=false;
-            let send_clicked=chat_ui::icon(ui,"send",true).clicked()||enter;
-            #[cfg(target_os="android")]
-            if send_clicked&&self.composer_staged>0 {
-                if let Some(app)=&self.android_app{if let Err(e)=android_files::composer_submit(app,&id){self.status=e;}}
-                return;
-            }
-            if send_clicked&&!self.draft.trim().is_empty(){
-                let text=std::mem::take(&mut self.draft);
-                #[cfg(target_os="android")]
-                if let Some(app)=&self.android_app{let _=android_files::composer_clear(app,&id,&text);}
-                self.queue_text(&id,text);
+            if (chat_ui::icon(ui,"send",true).clicked()||enter)&&!self.draft.trim().is_empty(){
+                let text=std::mem::take(&mut self.draft);self.queue_text(&id,text);
             }
         });
     }
@@ -1057,6 +1020,7 @@ impl eframe::App for Easy {
                     self.composer_top=state.top;self.composer_surface_height=state.height;
                     self.composer_open=state.open;self.composer_staged=state.staged;
                     let pick=state.pick&&self.selected.as_ref()==Some(&state.key);
+                    let voice=state.voice&&self.selected.as_ref()==Some(&state.key);
                     if self.selected.as_ref()==Some(&state.key){
                         self.draft=state.text;
                         if state.send{
@@ -1066,7 +1030,8 @@ impl eframe::App for Easy {
                             if !state.attachments.is_empty(){self.send_files(&state.key,state.attachments);}
                         }
                     }
-                    if pick{self.pick_android(state.key);}
+                    if pick{self.pick_android(state.key.clone());}
+                    if voice{self.voice(state.key);}
 
                 }
             }
@@ -1247,7 +1212,7 @@ impl eframe::App for Easy {
                 }else{(String::new(),String::new())}
             }else{(String::new(),String::new())};
             let signature=format!("{key}|{geometry}|{}",self.dark);
-            if signature!=self.composer_geometry{
+            if signature!=self.composer_geometry||(!key.is_empty()&&!self.composer_open){
                 if android_files::composer(app,&key,&self.draft,&geometry,self.dark).is_ok(){self.composer_geometry=signature;}
             }
         }

@@ -24,7 +24,7 @@ public final class EasyActivity extends NativeActivity {
     private File recordFile;
     static volatile boolean visible;
     @Override protected void onStart() { super.onStart(); visible = true; }
-    @Override protected void onStop() { visible = false; super.onStop(); }
+    @Override protected void onStop() { visible = false; closeComposer(); super.onStop(); }
     @Override protected void onDestroy() {
         closeComposer();
         if (recorder != null || recordToken != null) finishVoice(false);
@@ -34,7 +34,7 @@ public final class EasyActivity extends NativeActivity {
     private android.widget.PopupWindow composerPopup;
     private android.widget.EditText composer;
     private String composerKey="", composerSnapshot="";
-    private boolean composerSend=false,composerDark=true,composerPick=false;
+    private boolean composerSend=false,composerDark=true,composerPick=false,composerVoice=false;
     private volatile boolean composerOpen=false;
     private final ArrayList<String> stagedImages=new ArrayList<>();
     private final ArrayList<String> submittedImages=new ArrayList<>();
@@ -86,39 +86,56 @@ public final class EasyActivity extends NativeActivity {
         runOnUiThread(()->{
             updateSafeArea();composerDark="1".equals(dark);
             if(!key.isEmpty()&&!geometry.isEmpty())android.util.Log.i("EasyComposer","layout="+geometry+" safe="+safeTop+","+safeBottom+" height="+surfaceHeight);
-            if(key.isEmpty()){closeComposer();return;}
-            synchronized(this){if(!key.equals(composerKey)){closeComposer();discardStaged();editorGeneration++;composerKey=key;composerSnapshot=initial;composerSend=false;composerPick=false;}}
+            if(key.isEmpty()||!visible){closeComposer();return;}
+            synchronized(this){if(!key.equals(composerKey)){closeComposer();discardStaged();editorGeneration++;composerKey=key;composerSnapshot=initial;composerSend=false;composerPick=false;composerVoice=false;}}
+            if(composerPopup==null)showComposer(key,composerSnapshot,false);
         });
     }
-    public void easyComposerFocus(String key,String initial){
-        runOnUiThread(()->{
+    public void easyComposerFocus(String key,String initial){runOnUiThread(()->{
+        if(composerPopup==null)showComposer(key,initial,true);else focusComposer();
+    });}
+    private void focusComposer(){
+        if(composerPopup==null||composer==null)return;
+        final android.widget.PopupWindow popup=composerPopup;
+        final android.widget.EditText edit=composer;
+        if(popup.isFocusable()&&edit.hasFocus())return;
+        popup.setFocusable(true);
+        popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
+        popup.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        popup.update();
+        edit.setFocusableInTouchMode(true);edit.requestFocus();
+        edit.postDelayed(()->{if(!popup.isShowing())return;edit.requestFocus();android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);imm.showSoftInput(edit,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);android.util.Log.i("EasyComposer","Native editor focused="+edit.hasFocus());},150);
+    }
+    private void showComposer(String key,String initial,boolean focus){
             if(composerPopup!=null&&composerPopup.isShowing())return;
             android.view.View anchor=nativeSurface();
             if(anchor.getWindowToken()==null)return;
             synchronized(this){if(!key.equals(composerKey)){discardStaged();editorGeneration++;}snapshot(key,initial);}
             final float density=getResources().getDisplayMetrics().density;
-            int pad=(int)(8*density),height=(int)(56*density);
+            int pad=(int)(6*density),height=(int)(52*density);
             android.widget.LinearLayout row=new android.widget.LinearLayout(this);
             row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(pad,pad/2,pad,pad/2);
-            row.setBackgroundColor(composerDark?0xff131315:0xfffafbfc);
+            row.setBackgroundColor(composerDark?0xff262629:0xfffafbfc);
             composer=new ImageEditText();
             android.widget.TextView plus=new android.widget.TextView(this);
             plus.setText("+");plus.setTextSize(28);plus.setGravity(android.view.Gravity.CENTER);
             plus.setTextColor(composerDark?0xffedf0f4:0xff222831);plus.setContentDescription("Прикрепить файл");
             row.addView(plus,new android.widget.LinearLayout.LayoutParams(height-pad,height-pad));
             plus.setOnClickListener(v->{synchronized(this){composerPick=true;}closeComposer();});
-            composer.setSingleLine(true);composer.setTextSize(15);
+            composer.setSingleLine(true);composer.setTextSize(16);
             composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
             composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND|android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
             composer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});
             composer.setHint("Сообщение");composer.setText(initial);composer.setSelection(composer.length());
+            composer.setFocusable(false);composer.setFocusableInTouchMode(false);
+            composer.setOnClickListener(v->focusComposer());
             composer.setPadding((int)(14*density),0,(int)(14*density),0);
             composer.setTextColor(composerDark?0xffedf0f4:0xff222831);
             composer.setHintTextColor(composerDark?0xffaeb5bf:0xff697583);
             android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
-            bg.setColor(composerDark?0xff26262a:0xffe9edf1);bg.setCornerRadius(24*density);composer.setBackground(bg);
+            bg.setColor(composerDark?0xff3c3c40:0xffe9edf1);bg.setCornerRadius(24*density);composer.setBackground(bg);
             android.widget.LinearLayout inputBox=new android.widget.LinearLayout(this);
             inputBox.setOrientation(android.widget.LinearLayout.VERTICAL);
             attachmentCount=new android.widget.TextView(this);
@@ -128,6 +145,18 @@ public final class EasyActivity extends NativeActivity {
             inputBox.addView(composer,new android.widget.LinearLayout.LayoutParams(-1,0,1));
             row.addView(inputBox,new android.widget.LinearLayout.LayoutParams(0,height-pad,1));
             updateAttachmentCount();
+            android.view.View mic=new android.view.View(this){
+                final android.graphics.Paint p=new android.graphics.Paint(3);
+                @Override protected void onDraw(android.graphics.Canvas canvas){
+                    float x=getWidth()/2f,y=getHeight()/2f;
+                    p.setColor(composerDark?0xffeeeeee:0xff333333);p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(1.7f*density);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                    canvas.drawRoundRect(x-4*density,y-11*density,x+4*density,y+3*density,4*density,4*density,p);
+                    canvas.drawArc(x-8*density,y-8*density,x+8*density,y+9*density,0,180,false,p);
+                    canvas.drawLine(x,y+9*density,x,y+13*density,p);canvas.drawLine(x-4*density,y+13*density,x+4*density,y+13*density,p);
+                }
+            };
+            mic.setContentDescription("Голосовое сообщение");row.addView(mic,new android.widget.LinearLayout.LayoutParams(height-pad,height-pad));
+            mic.setOnClickListener(v->{synchronized(this){composerVoice=true;}closeComposer();});
             android.view.View send=new android.view.View(this){
                 android.graphics.Paint paint=new android.graphics.Paint(3);
                 @Override protected void onDraw(android.graphics.Canvas canvas){
@@ -147,7 +176,7 @@ public final class EasyActivity extends NativeActivity {
                     if(composerSnapshot.trim().isEmpty()&&stagedImages.isEmpty())return;
                     submittedImages.addAll(stagedImages);stagedImages.clear();composerSend=true;
                 }
-                closeComposer();
+                updateAttachmentCount();
             };
             send.setOnClickListener(v->submit.run());
             edit.setOnEditorActionListener((v,action,event)->{if(action==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submit.run();return true;}return false;});
@@ -156,23 +185,22 @@ public final class EasyActivity extends NativeActivity {
                 public void onTextChanged(CharSequence s,int start,int before,int count){snapshot(key,s.toString());}
                 public void afterTextChanged(android.text.Editable e){}
             });
-            android.widget.PopupWindow popup=new android.widget.PopupWindow(row,-1,height,true);composerPopup=popup;
+            android.widget.PopupWindow popup=new android.widget.PopupWindow(row,-1,height,false);composerPopup=popup;
             popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
-            popup.setOutsideTouchable(true);popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
-            popup.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            popup.setOutsideTouchable(false);popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NOT_NEEDED);
+            popup.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+            if(android.os.Build.VERSION.SDK_INT>=29)popup.setTouchModal(false);
             popup.setOnDismissListener(()->{snapshot(key,edit.getText().toString());composerOpen=false;composerPopup=null;composer=null;attachmentCount=null;updateSafeArea();});
             try{
                 popup.showAtLocation(anchor,android.view.Gravity.BOTTOM|android.view.Gravity.CENTER_HORIZONTAL,0,0);
                 composerOpen=true;
                 android.util.Log.i("EasyComposer","Native editor opened");
-                edit.setFocusableInTouchMode(true);edit.requestFocus();
-                edit.postDelayed(()->{if(!popup.isShowing())return;android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);edit.requestFocus();imm.showSoftInput(edit,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);android.util.Log.i("EasyComposer","Native editor focused="+edit.hasFocus());},150);
-            }catch(Exception e){android.util.Log.e("EasyComposer","Open input failed",e);closeComposer();}
-        });
+                if(focus)focusComposer();
+            }catch(Exception e){android.util.Log.e("EasyComposer","Open input failed",e);closeComposer();composerPopup=null;composerOpen=false;}
     }
     public synchronized String easyComposerRead(){
         runOnUiThread(()->updateSafeArea());
-        try{JSONObject obj=new JSONObject();obj.put("key",composerKey);obj.put("text",composerSnapshot);obj.put("send",composerSend);obj.put("open",composerOpen);obj.put("pick",composerPick);obj.put("attachments",new JSONArray(submittedImages));obj.put("staged",stagedImages.size()+importing);submittedImages.clear();composerPick=false;obj.put("top",safeTop);obj.put("bottom",safeBottom);obj.put("height",surfaceHeight);composerSend=false;return obj.toString();}catch(Exception e){return "{}";}
+        try{JSONObject obj=new JSONObject();obj.put("key",composerKey);obj.put("text",composerSnapshot);obj.put("send",composerSend);obj.put("open",composerOpen);obj.put("pick",composerPick);obj.put("voice",composerVoice);composerVoice=false;obj.put("attachments",new JSONArray(submittedImages));obj.put("staged",stagedImages.size()+importing);submittedImages.clear();composerPick=false;obj.put("top",safeTop);obj.put("bottom",safeBottom);obj.put("height",surfaceHeight);composerSend=false;return obj.toString();}catch(Exception e){return "{}";}
     }
     public void easyComposerSubmit(String key){
         runOnUiThread(()->{

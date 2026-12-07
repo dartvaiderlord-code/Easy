@@ -22,15 +22,25 @@ def tap(x,y):
 x,y=wait_log(r"Device row at (\d+),(\d+)","EasyRust")
 tap(x,y)
 time.sleep(2)
-# Attachment button must work before focusing the keyboard.
-px,py=wait_log(r"Composer plus at (\d+),(\d+)","EasyRust")
-tap(px,py)
+# The sole native composer must exist before keyboard focus.
+import xml.etree.ElementTree as ET
+def tap_node(description=None,clazz=None):
+    for _ in range(12):
+        adb("shell","uiautomator","dump","/sdcard/easy-ui.xml")
+        root=ET.fromstring(adb("shell","cat","/sdcard/easy-ui.xml"))
+        for node in root.iter("node"):
+            if (description and node.get("content-desc")==description) or (clazz and node.get("class")==clazz):
+                x1,y1,x2,y2=map(int,re.findall(r"\d+",node.get("bounds","")))
+                tap((x1+x2)//2,(y1+y2)//2);return
+        time.sleep(1)
+    raise RuntimeError("Missing native widget "+str(description or clazz))
+wait_log(r"(Native editor opened)","EasyComposer")
+tap_node(description="Прикрепить файл")
 wait_log(r"(Document picker requested)","EasyComposer")
 time.sleep(2)
 adb("shell","input","keyevent","4")
 time.sleep(2)
-x,y,w,h=map(int,wait_log(r"layout=(-?\d+),(-?\d+),(\d+),(\d+)","EasyComposer"))
-tap(x+w//2,y+h//2)
+tap_node(clazz="android.widget.EditText")
 wait_log(r"(Native editor focused=true)","EasyComposer")
 adb("shell","input","text","EasyCI")
 time.sleep(1)
