@@ -50,6 +50,11 @@ time.sleep(2)
 tap_node(clazz="android.widget.EditText")
 wait_log(r"(Native editor focused=true)","EasyComposer")
 wait_log(r"(IME=1 composerY=\d+)","EasyComposer")
+# Validate the actual Rust chat viewport is within the screen and above the editor.
+time.sleep(1)
+right,width,bottom,composer=map(int,wait_log(r"Chat bounds right=(\d+) width=(\d+) bottom=(\d+) composer=(\d+) ime=1","EasyRust"))
+assert right<=width+2, (right,width)
+assert -3<=composer-bottom<=50, (bottom,composer)
 adb("shell","input","text","EasyCI")
 time.sleep(1)
 with open("android-keyboard.png","wb") as out:

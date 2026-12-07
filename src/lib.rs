@@ -186,7 +186,7 @@ impl Easy {
     fn copy_local(&mut self,ctx:&egui::Context,text:&str){
         #[cfg(target_os="android")]
         if let Some(app)=&self.android_app{
-            if let Err(e)=android_files::copy_text(app,text){self.status=e;}else{self.status="Скопировано".into();}
+            if let Err(e)=android_files::copy_text(app,text){self.status=e;}
         }
         #[cfg(not(target_os="android"))]
         {ctx.copy_text(text.to_owned());}
@@ -377,7 +377,7 @@ impl Easy {
                                 let kind=Kind::from_name(name);
                                 if self.inline_cache.show(ui,path,kind,
                                     #[cfg(target_os="android")] self.android_app.as_ref(),
-                                    #[cfg(target_os="android")] &self.data) {
+                                    #[cfg(target_os="android")] &self.data).0 {
                                     action=Some((name.clone(),path.clone(),if kind==Kind::Photo {0} else {1}));
                                 }
                                 ui.horizontal_wrapped(|ui| {
@@ -946,7 +946,7 @@ impl Easy {
         let mut file_request:Option<(String,PathBuf)>=None;
         let mut retry_file = None;
         let scroll=egui::ScrollArea::vertical().drag_to_scroll(true).id_salt(("bounded-chat-v2",&id)).max_height(room).min_scrolled_height(room).auto_shrink([false,false]).stick_to_bottom(true);
-        scroll.show(ui, |ui| {
+        let shown=scroll.show(ui, |ui| {
             let row_width=ui.available_width().min(chat_width).max(1.0);
             ui.set_width(row_width);
             if let Some(c)=self.chats.get(&id){
@@ -989,10 +989,12 @@ impl Easy {
                                 ui.label(RichText::new(&time).size(10.0).color(ink));
                                 if mine{chat_ui::delivery(ui,message.pending,ink);}
                             };
-                            let mut media_clicked=false;
+                            let mut media_clicked=(false,false);
                             match &message.content{
                                 Content::Text(text)=>{
-                                    let galley=ui.painter().layout(text.clone(),egui::FontId::proportional(17.0),ink,content_width);
+                                    let mut job=egui::text::LayoutJob::simple(text.clone(),egui::FontId::proportional(17.0),ink,content_width);
+                                    job.wrap.break_anywhere=true;
+                                    let galley=ui.painter().layout_job(job);
                                     if one_line{
                                         ui.horizontal(|ui|{
                                             let (r,_)=ui.allocate_exact_size(galley.size(),egui::Sense::hover());
@@ -1030,9 +1032,9 @@ impl Easy {
                             media_clicked
                         });
                         let click=ui.interact(card.response.rect.intersect(ui.clip_rect()),egui::Id::new(("message-v2",&id,index)),egui::Sense::click());
-                        if click.secondary_clicked(){
+                        if click.secondary_clicked()||card.inner.1{
                             self.context_target=Some(ContextTarget::Message(id.clone(),index));
-                        }else if click.clicked()||card.inner{
+                        }else if click.clicked()||card.inner.0{
                             if let Content::File{name,path,..}=&message.content{
                                 let kind=Kind::from_name(name);
                                 if message.file_error.is_some(){retry_file=message.id.clone();}
@@ -1042,16 +1044,29 @@ impl Easy {
                             }
                         }
                     });
-                    #[cfg(target_os="android")]
-                    if row.response.rect.right()>ui.clip_rect().right()+2.0{
-                        // The fixed row width and clip rect keep even malformed content on-screen.
-                    }
+                    let _=row;
                     ui.add_space(2.0);
                 }
             }
             #[cfg(target_os="android")]
             if reveal{ui.scroll_to_cursor(Some(egui::Align::BOTTOM));}
         });
+        #[cfg(target_os="android")]
+        {
+            let view=shown.inner_rect;let screen=ui.ctx().screen_rect();
+            let right=(view.right()-screen.left()).round() as i32;
+            let width=screen.width().round() as i32;
+            let bottom=view.bottom().round() as i32;
+            let composer=self.composer_y.unwrap_or(-1.0).round() as i32;
+            let record=(right,width,bottom,composer,self.composer_ime);
+            let key=egui::Id::new("chat-layout-diagnostic");
+            if ui.ctx().data(|d|d.get_temp::<(i32,i32,i32,i32,bool)>(key))!=Some(record){
+                ui.ctx().data_mut(|d|d.insert_temp(key,record));
+                android_log(&format!("Chat bounds right={right} width={width} bottom={bottom} composer={composer} ime={}",if self.composer_ime{1}else{0}));
+            }
+        }
+        #[cfg(not(target_os="android"))]
+        let _=shown;
         if let Some(mid)=retry_file {
             if let Some(m)=self.chats.get_mut(&id).and_then(|c|c.messages.iter_mut().find(|m|m.id.as_deref()==Some(mid.as_str()))) {m.file_error=None;}
             self.save_history();
@@ -1157,12 +1172,7 @@ impl eframe::App for Easy {
             let top=(self.composer_top as f32/scale).max(24.0).min(64.0);
             let nav=(self.composer_bottom as f32/scale).max(24.0);
             let chat=self.selected.is_some();
-            let bottom=if chat {
-                let fallback=(safe.height()-nav-self.composer_height).max(top+32.0);
-                let end=self.composer_y.filter(|y|*y>top+32.0&&*y<=safe.height()+2.0).unwrap_or(fallback);
-                (safe.height()-end).max(0.0)
-            }else{nav.min(48.0)};
-            let bottom=bottom.min((safe.height()-top-40.0).max(0.0));
+            let bottom=chat_bottom_inset(safe.height(),top,nav,self.composer_height,self.composer_y,chat);
             let frame=egui::Frame::new().fill(ctx.style().visuals.panel_fill);
             egui::TopBottomPanel::top("android_status_inset_v2").show_separator_line(false).exact_height(top).frame(frame).show(ctx,|_|{});
             if bottom>0.0{egui::TopBottomPanel::bottom("android_content_end_v2").show_separator_line(false).exact_height(bottom).frame(frame).show(ctx,|_|{});}
@@ -1381,6 +1391,30 @@ impl eframe::App for Easy {
                 if android_files::composer(app,&key,&self.draft,&geometry,self.dark).is_ok(){self.composer_geometry=signature;}
             }
         }
+    }
+}
+#[cfg(any(target_os="android",test))]
+fn chat_bottom_inset(height:f32,top:f32,nav:f32,composer:f32,position:Option<f32>,chat:bool)->f32{
+    let bottom=if chat{
+        let fallback=(height-nav-composer).max(top+32.0);
+        let end=position.filter(|y|*y>top+32.0&&*y<=height+2.0).unwrap_or(fallback);
+        (height-end).max(0.0)
+    }else{nav.min(48.0)};
+    bottom.min((height-top-40.0).max(0.0))
+}
+#[cfg(test)]
+mod comfort_layout_tests{
+    use super::chat_bottom_inset;
+    #[test] fn closed_keyboard_reserves_composer_once(){
+        assert_eq!(chat_bottom_inset(800.,24.,24.,52.,Some(724.),true),76.);
+    }
+    #[test] fn open_keyboard_uses_actual_composer_boundary(){
+        assert_eq!(chat_bottom_inset(800.,24.,320.,52.,Some(428.),true),372.);
+        // Renderer already resized: there must not be a second IME deduction.
+        assert_eq!(chat_bottom_inset(480.,24.,320.,52.,Some(428.),true),52.);
+    }
+    #[test] fn device_list_has_no_composer_inset(){
+        assert_eq!(chat_bottom_inset(800.,24.,24.,52.,Some(428.),false),24.);
     }
 }
 fn online(chat: &Chat) -> bool { chat.seen.map(|t| t.elapsed() < Duration::from_secs(12)).unwrap_or(false) }

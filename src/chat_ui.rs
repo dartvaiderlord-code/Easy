@@ -93,11 +93,11 @@ impl InlineCache {
     pub fn show(&mut self,ui:&mut egui::Ui,path:&Path,kind:Kind,
         #[cfg(target_os="android")] app:Option<&winit::platform::android::activity::AndroidApp>,
         #[cfg(target_os="android")] data:&Path,
-    )->bool {
-        if !matches!(kind,Kind::Photo|Kind::Video) {return false;}
+    )->(bool,bool) {
+        if !matches!(kind,Kind::Photo|Kind::Video) {return (false,false);}
         let size=self.dimensions(path,ui.available_width());
         let (r,response)=ui.allocate_exact_size(size,egui::Sense::click());
-        if !ui.is_rect_visible(r) {return response.clicked();}
+        if !ui.is_rect_visible(r) {return (false,false);}
         if !self.entries.contains_key(path) && self.active<2 {
             while self.entries.len()>=24 {
                 let Some(old)=self.order.pop_front() else {break;};
@@ -147,7 +147,7 @@ impl InlineCache {
             let c=r.center();p.circle_filled(c,21.0,Color32::from_black_alpha(160));
             p.add(egui::Shape::convex_polygon(vec![c+Vec2::new(-6.0,-10.0),c+Vec2::new(11.0,0.0),c+Vec2::new(-6.0,10.0)],Color32::WHITE,Stroke::NONE));
         }
-        response.clicked()
+        (response.clicked(),response.secondary_clicked())
     }
 }
 
