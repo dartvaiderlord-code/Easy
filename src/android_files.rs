@@ -75,3 +75,5 @@ pub fn composer_focus(app:&AndroidApp,key:&str,text:&str)->Result<(),String>{cal
 
 pub fn open_photo(app:&AndroidApp,name:&str,path:&std::path::Path)->Result<(),String>{call(app,"easyOpenPhoto",&[name,path.to_str().ok_or("Invalid path")?])}
 pub fn composer_submit(app:&AndroidApp,key:&str)->Result<(),String>{call(app,"easyComposerSubmit",&[key])}
+
+pub fn copy_text(app:&AndroidApp,text:&str)->Result<(),String>{call(app,"easyCopyText",&[text])}

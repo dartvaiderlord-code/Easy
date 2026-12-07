@@ -115,8 +115,8 @@ public final class EasyActivity extends NativeActivity {
                 bottom=Math.max(bottom,Math.max(0,loc[1]+surfaceHeight-edge));
             }
         }
-        safeTop=Math.max(0,top);
-        safeBottom=Math.max(0,bottom);
+        safeTop=Math.max(top,barSize("status_bar_height",24));
+        safeBottom=Math.max(bottom,barSize("navigation_bar_height",24));
         composerY=rowTop;imeVisible=keyboard;
         int k=keyboard?1:0;
         if(lastLoggedIme!=k){lastLoggedIme=k;android.util.Log.i("EasyComposer","IME="+k+" composerY="+rowTop+" surface="+surfaceHeight+" bottom="+safeBottom);}
@@ -137,6 +137,12 @@ public final class EasyActivity extends NativeActivity {
             if(key.isEmpty()||!visible){closeComposer();return;}
             synchronized(this){if(!key.equals(composerKey)){closeComposer();discardStaged();editorGeneration++;composerKey=key;composerSnapshot=initial;composerSend=false;composerPick=false;composerVoice=false;}}
             if(composerPopup==null)showComposer(key,composerSnapshot,false);
+        });
+    }
+    public void easyCopyText(String text){
+        runOnUiThread(()->{
+            android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("Easy",text));
         });
     }
     public void easyComposerFocus(String key,String initial){runOnUiThread(()->{
@@ -179,6 +185,14 @@ public final class EasyActivity extends NativeActivity {
             composer.setHint("Сообщение");composer.setText(initial);composer.setSelection(composer.length());
             composer.setFocusable(false);composer.setFocusableInTouchMode(false);
             composer.setOnClickListener(v->focusComposer());
+            composer.setLongClickable(true);
+            composer.setOnLongClickListener(v->{
+                if(composer==null||composer.hasFocus())return false;
+                focusComposer();
+                android.widget.EditText edit=(android.widget.EditText)v;
+                edit.postDelayed(()->{if(edit.hasFocus())edit.selectAll();},200);
+                return true;
+            });
             composer.setPadding((int)(14*density),0,(int)(14*density),0);
             composer.setTextColor(composerDark?0xffedf0f4:0xff222831);
             composer.setHintTextColor(composerDark?0xffaeb5bf:0xff697583);
