@@ -18,6 +18,22 @@ public final class EasyActivity extends NativeActivity {
     private static final long MAX = 64L * 1024 * 1024 * 1024;
     private String token, source;
     private boolean busy;
+    static volatile boolean visible;
+    @Override protected void onStart() { super.onStart(); visible = true; }
+    @Override protected void onStop() { visible = false; super.onStop(); }
+    @Override protected void onDestroy() { stopService(new Intent(this, EasyService.class)); super.onDestroy(); }
+    public void easyBackground(String enabled) {
+        runOnUiThread(() -> {
+            Intent service = new Intent(this, EasyService.class);
+            if (!"1".equals(enabled)) { stopService(service); return; }
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 6003);
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(service); else startService(service);
+            } catch (Exception e) { android.util.Log.e("Easy", "Background start failed", e); }
+        });
+    }
 
     public void easyPick(String request) {
         runOnUiThread(() -> {

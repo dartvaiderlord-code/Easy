@@ -18,7 +18,8 @@ struct Easy {
     status: String, data: PathBuf,
     search: String, name_edit: String, avatar: u8, saved: Settings,
     preview: Option<(String, egui::TextureHandle)>,
-    auto_accept: bool, tray_enabled: bool, autostart: bool,
+    auto_accept: bool, tray_enabled: bool, autostart: bool, background: bool,
+    chat_search: String, show_files: bool, inbox_check: Instant,
     inflight: HashMap<String, String>, retry: HashMap<String, Instant>,
     #[cfg(target_os = "windows")]
     tray: Option<windows_tray::Tray>,
@@ -52,7 +53,8 @@ impl Easy {
         let tray = windows_tray::Tray::new(&cc.egui_ctx).ok();
         Self { net, rx, chats, selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
             dark: saved.dark, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
-            status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, saved, preview: None,
+            status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, saved, preview: None,
+            chat_search: String::new(), show_files: false, inbox_check: Instant::now() - Duration::from_secs(2),
             inflight: HashMap::new(), retry: HashMap::new(),
             #[cfg(target_os = "windows")]
             tray,
@@ -73,7 +75,7 @@ impl Easy {
         match storage::save(&self.data.join("history.json"), &rows) { Ok(()) => true, Err(e) => { self.status = format!("История: {e}"); false } }
     }
     fn save_settings(&mut self) {
-        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, avatar: self.avatar, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart };
+        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, avatar: self.avatar, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart, background: self.background };
         if settings != self.saved {
             match storage::save(&self.data.join("settings.json"), &settings) {
                 Ok(()) => self.saved = settings,
@@ -107,6 +109,31 @@ impl Easy {
             }
         }
     }
+    fn poll_inbox(&mut self, ctx: &egui::Context) {
+        if self.inbox_check.elapsed() < Duration::from_millis(400) { return; }
+        self.inbox_check = Instant::now();
+        let Ok(entries) = std::fs::read_dir(self.data.join("inbox")) else { return; };
+        let mut items: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json")).filter_map(|p| storage::load::<storage::InboxItem>(&p).ok().map(|item| (p, item))).collect();
+        items.sort_by_key(|(_, item)| item.message.time);
+        for (path, item) in items {
+            let key = item.peer.who.id.clone();
+            let id = item.message.id.clone();
+            let duplicate = self.chats.get(&key).map(|c| c.messages.iter().any(|m| !m.mine && m.id == id)).unwrap_or(false);
+            if duplicate { let _ = std::fs::remove_file(path); continue; }
+            let c = self.chats.entry(key.clone()).or_insert_with(|| Chat { peer: item.peer, seen: None, messages: Vec::new() });
+            c.messages.push(item.message);
+            if self.save_history() {
+                let _ = std::fs::remove_file(path);
+                self.progress.remove(&key);
+                if self.selected.is_none() { self.selected = Some(key); }
+                #[cfg(target_os = "windows")]
+                if !ctx.input(|i| i.focused) { ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)); }
+            } else {
+                if let Some(c) = self.chats.get_mut(&key) { c.messages.pop(); }
+                break;
+            }
+        }
+    }
     fn poll(&mut self, ctx: &egui::Context) {
         let mut dirty = false;
         while let Ok(event) = self.rx.try_recv() {
@@ -117,25 +144,6 @@ impl Easy {
                     self.chat(p).messages.push(Message::new(Content::Text(text), mine));
                     dirty = true;
                     if self.selected.is_none() { self.selected = Some(id); }
-                }
-                Event::QueuedReceived { peer, id, text, reply } => {
-                    let key = peer.who.id.clone();
-                    let duplicate = self.chat(peer.clone()).messages.iter().any(|m| !m.mine && m.id.as_deref() == Some(id.as_str()));
-                    if duplicate {
-                        let _ = reply.try_send(true);
-                    } else {
-                        let mut m = Message::new(Content::Text(text), false);
-                        m.id = Some(id);
-                        self.chat(peer).messages.push(m);
-                        let ok = self.save_history();
-                        if !ok { if let Some(c) = self.chats.get_mut(&key) { c.messages.pop(); } }
-                        let _ = reply.try_send(ok);
-                        if ok {
-                            if self.selected.is_none() { self.selected = Some(key); }
-                            #[cfg(target_os = "windows")]
-                            if !ctx.input(|i| i.focused) { ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)); }
-                        }
-                    }
                 }
                 Event::Delivery { peer, id, ok } => {
                     self.inflight.remove(&peer);
@@ -164,6 +172,7 @@ impl Easy {
             }
         }
         if dirty { self.save_history(); }
+        self.poll_inbox(ctx);
         self.dispatch_queue();
     }
     fn list(&mut self, ui: &mut egui::Ui) {
@@ -199,7 +208,7 @@ impl Easy {
                 if selected || click.hovered() {
                     ui.painter().rect_stroke(response.rect, 12.0, egui::Stroke::new(1.0_f32, if selected { accent(self.dark) } else { ui.visuals().widgets.hovered.bg_stroke.color }), egui::StrokeKind::Inside);
                 }
-                if click.clicked() { self.selected = Some(k); }
+                if click.clicked() { self.selected = Some(k); self.chat_search.clear(); self.show_files = false; }
             }
         });
     }
@@ -297,6 +306,12 @@ impl Easy {
         });
         ui.separator();
         if self.selected.is_none() { return; }
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 90.0).max(40.0);
+            ui.add_sized([width, 28.0], egui::TextEdit::singleline(&mut self.chat_search).hint_text("Поиск по чату"));
+            ui.toggle_value(&mut self.show_files, "Файлы");
+        });
+        let filter = self.chat_search.trim().to_lowercase();
         let room = (ui.available_height() - 115.0).max(40.0);
         let mut preview_request = None;
         #[cfg(target_os = "android")]
@@ -307,6 +322,8 @@ impl Easy {
             if let Some(c) = self.chats.get(&id) {
                 if c.messages.is_empty() { ui.label(RichText::new("Начните диалог").weak()); }
                 for message in &c.messages {
+                    if self.show_files && !matches!(&message.content, Content::File { .. }) { continue; }
+                    if !filter.is_empty() && !message.summary().to_lowercase().contains(&filter) { continue; }
                     let mine = message.mine;
                     let layout = if mine { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
                     ui.with_layout(layout, |ui| {
@@ -465,6 +482,14 @@ impl eframe::App for Easy {
                     if ui.selectable_label(self.avatar == i, RichText::new("●").size(23.0).color(avatar_color(i))).clicked() { self.avatar = i; }
                 }});
                 ui.separator();
+                #[cfg(target_os = "android")]
+                if ui.checkbox(&mut self.background, "Получать сообщения в фоне").changed() {
+                    if let Some(app) = &self.android_app {
+                        if let Err(e) = android_files::background(app, self.background) { self.status = e; self.background = false; }
+                    }
+                }
+                #[cfg(target_os = "android")]
+                ui.label(RichText::new("Фоновая работа до закрытия приложения; Android может остановить процесс.").weak().small());
                 if ui.checkbox(&mut self.auto_accept, "Автоматически принимать файлы").changed() {
                     if let Some(n) = &self.net { n.set_auto_accept(self.auto_accept); }
                 }
@@ -555,6 +580,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     let options = eframe::NativeOptions { android_app: Some(app.clone()), ..Default::default() };
     let _ = eframe::run_native("Easy", options, Box::new(move |cc| {
         let mut easy = Easy::new(cc, base);
+        if easy.background { let _ = android_files::background(&app, true); }
         easy.android_app = Some(app);
         Ok(Box::new(easy))
     }));

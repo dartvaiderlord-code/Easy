@@ -29,7 +29,6 @@ enum Body { Text(String), QueuedText { id: String, text: String }, File { name: 
 pub enum Event {
     Seen(Peer),
     Message(Peer, String, bool),
-    QueuedReceived { peer: Peer, id: String, text: String, reply: SyncSender<bool> },
     Delivery { peer: String, id: String, ok: bool },
     Attachment { peer: Peer, name: String, path: PathBuf, len: u64, mine: bool },
     Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> },
@@ -79,21 +78,24 @@ fn safe_name(s: &str) -> bool {
 }
 fn copy_stream(mut r: impl Read, mut w: impl Write, len: u64, limit: u32,
     mut progress: impl FnMut(u64, f64)) -> io::Result<()> {
-    let mut buf = vec![0u8; BLOCK];
-    let start = Instant::now(); let mut last = start; let mut done = 0u64;
+    let buffer_size = if limit == 0 { 1024 * 1024 } else { (u64::from(limit) * 1_000_000 / 8 / 20).clamp(8 * 1024, BLOCK as u64) as usize };
+    let mut buf = vec![0u8; buffer_size];
+    let start = Instant::now(); let mut last = start; let mut done = 0u64; let mut last_done = 0u64;
     let rate = u64::from(limit) * 1_000_000 / 8;
     while done < len {
-        let n = ((len - done).min(BLOCK as u64)) as usize;
+        let n = ((len - done).min(buffer_size as u64)) as usize;
         r.read_exact(&mut buf[..n])?;
-        w.write_all(&buf[..n])?;
-        done += n as u64;
         if rate > 0 {
-            let target = Duration::from_secs_f64(done as f64 / rate as f64);
+            let target = Duration::from_secs_f64((done + n as u64) as f64 / rate as f64);
             if let Some(wait) = target.checked_sub(start.elapsed()) { thread::sleep(wait); }
         }
-        if last.elapsed() >= Duration::from_millis(250) || done == len {
-            progress(done, done as f64 * 8.0 / 1e6 / start.elapsed().as_secs_f64().max(0.001));
+        w.write_all(&buf[..n])?;
+        done += n as u64;
+        let elapsed = last.elapsed();
+        if elapsed >= Duration::from_millis(250) || done == len {
+            progress(done, (done - last_done) as f64 * 8.0 / 1e6 / elapsed.as_secs_f64().max(0.001));
             last = Instant::now();
+            last_done = done;
         }
     }
     w.flush()
@@ -107,16 +109,15 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
     match h.body {
         Body::Text(text) => {
             if text.len() > TEXT_MAX { return Err(invalid("Message too long")); }
-            tx.try_send(Event::Message(peer, text, false)).map_err(|_| invalid("Receiver busy"))?;
+            crate::storage::put_inbox(&dir.with_file_name("inbox"), peer, crate::storage::Message::new(crate::storage::Content::Text(text), false))?;
             s.write_all(&[1])?;
         }
         Body::QueuedText { id, text } => {
             if Uuid::parse_str(&id).is_err() || text.is_empty() || text.len() > TEXT_MAX { return Err(invalid("Invalid message")); }
-            let (reply, rx) = mpsc::sync_channel(1);
-            tx.try_send(Event::QueuedReceived { peer, id, text, reply }).map_err(|_| invalid("Receiver busy"))?;
-            // ACK only after the receiving application has persisted the message.
-            let ok = rx.recv_timeout(Duration::from_secs(15)).unwrap_or(false);
-            s.write_all(&[u8::from(ok)])?;
+            let mut message = crate::storage::Message::new(crate::storage::Content::Text(text), false);
+            message.id = Some(id);
+            crate::storage::put_inbox(&dir.with_file_name("inbox"), peer, message)?;
+            s.write_all(&[1])?;
         }
         Body::File { name, len } => {
             if !safe_name(&name) || len > FILE_MAX { return Err(invalid("Invalid file metadata")); }
@@ -136,8 +137,8 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
                 s.write_all(&[1])?;
                 copy_stream(&mut s, f, len, 0, |done, mbps| emit(tx, Event::Progress { peer: peer.who.id.clone(), done, total: len, mbps }))?;
                 fs::rename(&temp, &dest)?;
+                crate::storage::put_inbox(&dir.with_file_name("inbox"), peer, crate::storage::Message::new(crate::storage::Content::File { name, path: dest, len }, false))?;
                 s.write_all(&[1])?;
-                let _ = tx.send(Event::Attachment { peer, name, path: dest, len, mine: false });
                 Ok(())
             })();
             if result.is_err() { let _ = fs::remove_file(&temp); }

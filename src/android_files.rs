@@ -32,3 +32,7 @@ pub fn export(app: &AndroidApp, name: &str, path: &std::path::Path) -> Result<Pe
     call(app, "easyExport", &[&token, path, name])?;
     Ok(Pending { token, operation: Operation::Export, started: std::time::Instant::now() })
 }
+
+pub fn background(app: &AndroidApp, enabled: bool) -> Result<(), String> {
+    call(app, "easyBackground", &[if enabled { "1" } else { "0" }])
+}

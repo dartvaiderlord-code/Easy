@@ -3,9 +3,9 @@ use std::{fs, io::{self, Write}, path::{Path, PathBuf}, time::{SystemTime, UNIX_
 use crate::net::Peer;
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct Settings { pub dark: bool, pub unlimited: bool, pub limit: u32, pub avatar: u8, pub auto_accept: bool, pub tray: bool, pub autostart: bool }
+pub struct Settings { pub dark: bool, pub unlimited: bool, pub limit: u32, pub avatar: u8, pub auto_accept: bool, pub tray: bool, pub autostart: bool, pub background: bool }
 impl Default for Settings {
-    fn default() -> Self { Self { dark: true, unlimited: true, limit: 100, avatar: 0, auto_accept: false, tray: true, autostart: false } }
+    fn default() -> Self { Self { dark: true, unlimited: true, limit: 100, avatar: 0, auto_accept: false, tray: true, autostart: false, background: false } }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Content { Text(String), File { name: String, path: PathBuf, len: u64 } }
@@ -22,6 +22,14 @@ impl Message {
         m
     }
     pub fn summary(&self) -> &str { match &self.content { Content::Text(t) => t, Content::File { name, .. } => name } }
+}
+#[derive(Serialize, Deserialize)]
+pub struct InboxItem { pub peer: Peer, pub message: Message }
+pub fn put_inbox(dir: &Path, peer: Peer, mut message: Message) -> io::Result<()> {
+    if message.id.is_none() { message.id = Some(uuid::Uuid::new_v4().to_string()); }
+    fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
+    save(&path, &InboxItem { peer, message })
 }
 #[derive(Serialize, Deserialize)]
 pub struct SavedChat { pub peer: Peer, pub messages: Vec<Message> }
@@ -41,6 +49,15 @@ pub fn save<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn inbox_is_durable_and_unique() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let peer = Peer { who: crate::net::Identity { id: uuid::Uuid::new_v4().to_string(), name: "test".into() }, addr: "127.0.0.1".parse().unwrap() };
+        for _ in 0..2 { put_inbox(&dir, peer.clone(), Message::new(Content::Text("hi".into()), false)).unwrap(); }
+        let items: Vec<InboxItem> = fs::read_dir(&dir).unwrap().map(|p| load(&p.unwrap().path()).unwrap()).collect();
+        assert_eq!(items.len(), 2);
+        assert_ne!(items[0].message.id, items[1].message.id);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test] fn queue_round_trip_and_legacy() {
         let m = Message::queued("hello".into());
         let decoded: Message = serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
