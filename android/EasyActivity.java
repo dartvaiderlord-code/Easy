@@ -29,6 +29,62 @@ public final class EasyActivity extends NativeActivity {
         if (recorder != null || recordToken != null) finishVoice(false);
         stopService(new Intent(this, EasyService.class)); super.onDestroy();
     }
+    public void easyEditText(String request,String title,String initial) {
+        runOnUiThread(() -> {
+            if (!request.matches("[0-9a-f-]{36}")) return;
+            android.widget.EditText edit = new android.widget.EditText(this);
+            edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            edit.setMaxLines(5);
+            edit.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});
+            edit.setText(initial);edit.setSelection(edit.length());
+            android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(title).setView(edit)
+                .setPositiveButton("Готово",(d,w)->writeText(request,edit.getText().toString()))
+                .setNegativeButton("Отмена",(d,w)->writeText(request,null))
+                .setOnCancelListener(d->writeText(request,null)).create();
+            edit.requestFocus();
+            if(dialog.getWindow()!=null) dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            dialog.show();
+            edit.postDelayed(()->((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(edit,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT),150);
+        });
+    }
+    private void writeText(String request,String value) {
+        try {
+            File dir=new File(getFilesDir(),"text-results");
+            if(!dir.exists()&&!dir.mkdirs()) throw new IOException("Text result folder");
+            JSONObject obj=new JSONObject();obj.put("text",value==null?JSONObject.NULL:value);
+            File tmp=new File(dir,request+".tmp"),dest=new File(dir,request+".json");
+            try(FileOutputStream s=new FileOutputStream(tmp)){s.write(obj.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+            if(!tmp.renameTo(dest)) throw new IOException("Text result rename");
+        } catch(Exception e){android.util.Log.e("Easy","Text result",e);}
+    }
+    public void easyVideoThumb(String path,String output) {
+        new Thread(()->{
+            File out=new File(output);
+            File tmp=new File(output+".tmp");
+            try {
+                File dir=new File(getFilesDir(),"thumb-work");
+                if(!out.getCanonicalFile().getParentFile().equals(dir.getCanonicalFile()))return;
+                if(!dir.exists()&&!dir.mkdirs())throw new IOException("Thumbnail folder");
+                android.media.MediaMetadataRetriever r=new android.media.MediaMetadataRetriever();
+                android.graphics.Bitmap frame;
+                try {
+                    r.setDataSource(path);
+                    if(android.os.Build.VERSION.SDK_INT>=27)frame=r.getScaledFrameAtTime(0,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,480,270);
+                    else frame=r.getFrameAtTime(0,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                } finally {r.release();}
+                if(frame==null)throw new IOException("No video frame");
+                int w=frame.getWidth(),h=frame.getHeight();
+                float scale=Math.min(1f,360f/Math.max(w,h));
+                android.graphics.Bitmap small=android.graphics.Bitmap.createScaledBitmap(frame,Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale)),true);
+                try(FileOutputStream s=new FileOutputStream(tmp)){if(!small.compress(android.graphics.Bitmap.CompressFormat.JPEG,82,s))throw new IOException("Thumbnail encoding");}
+                if(small!=frame)small.recycle();frame.recycle();
+                if(!tmp.renameTo(out))throw new IOException("Thumbnail rename");
+            } catch(Exception e){
+                tmp.delete();
+                try{new File(out.getParentFile(),out.getName().replaceFirst("[.]jpg$",".fail")).createNewFile();}catch(Exception ignored){}
+            }
+        },"Easy-thumbnail").start();
+    }
     public void easyVoice(String request) {
         runOnUiThread(() -> {
             if (busy || recordToken != null) { finishResult(request, null, "Another file operation is active"); return; }

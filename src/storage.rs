@@ -5,7 +5,7 @@ use crate::net::Peer;
 #[serde(default)]
 pub struct Settings { pub dark: bool, pub unlimited: bool, pub limit: u32, pub avatar: u8, pub auto_accept: bool, pub tray: bool, pub autostart: bool, pub background: bool }
 impl Default for Settings {
-    fn default() -> Self { Self { dark: true, unlimited: true, limit: 100, avatar: 0, auto_accept: false, tray: true, autostart: false, background: false } }
+    fn default() -> Self { Self { dark: true, unlimited: true, limit: 100, avatar: 0, auto_accept: true, tray: true, autostart: true, background: true } }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Content { Text(String), File { name: String, path: PathBuf, len: u64 } }

@@ -4,6 +4,9 @@ mod groups;
 mod transfer;
 mod zero_copy;
 mod media;
+mod chat_ui;
+#[cfg(target_os="android")]
+mod native_input;
 #[cfg(target_os = "windows")]
 mod windows_media;
 use media::Kind;
@@ -16,6 +19,14 @@ use eframe::egui::{self, Color32, RichText};
 use net::{Event, Network, Peer};
 use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::mpsc::{self, Receiver, SyncSender}, time::{Duration, Instant}};
 
+macro_rules! field {
+    ($self:ident,$ui:ident,$value:ident,$hint:expr,$width:expr,$height:expr,$target:expr) => {{
+        #[cfg(target_os="android")]
+        { native_input::field($ui,&$self.$value,$hint,[$width,$height],$self.android_app.as_ref(),&mut $self.text_pending,$target) }
+        #[cfg(not(target_os="android"))]
+        { $ui.add_sized([$width,$height],egui::TextEdit::singleline(&mut $self.$value).hint_text($hint)) }
+    }};
+}
 struct Chat { peer: Peer, seen: Option<Instant>, messages: Vec<Message> }
 struct Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> }
 struct Easy {
@@ -29,6 +40,9 @@ struct Easy {
     chat_search: String, show_files: bool, inbox_check: Instant,
     gallery: bool, gallery_search: String, gallery_kind: Option<Kind>, gallery_page: usize,
     thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    inline_cache: chat_ui::InlineCache,
+    #[cfg(target_os="android")]
+    text_pending: Option<native_input::Pending>,
     #[cfg(target_os = "windows")]
     recorder: Option<windows_media::Recorder>,
     #[cfg(target_os = "windows")]
@@ -57,6 +71,9 @@ impl Easy {
         let who = net::identity(&data);
         let name_edit = who.name.clone();
         let mut saved: Settings = storage::load(&data.join("settings.json")).unwrap_or_default();
+        // Apply the Windows startup preference on first launch, too.
+        #[cfg(target_os="windows")]
+        if saved.autostart { if let Err(e)=windows_tray::autostart(true) { eprintln!("Easy autostart: {e}"); } }
         saved.limit = saved.limit.clamp(1, 10000);
         saved.avatar %= 4;
         let chats: HashMap<String, Chat> = storage::load::<Vec<SavedChat>>(&data.join("history.json")).unwrap_or_default()
@@ -81,7 +98,9 @@ impl Easy {
             groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
             group_inflight: Default::default(), group_retry: HashMap::new(), speed_testing: false, speed_result: String::new(),
             file_inflight: Default::default(), file_retry: HashMap::new(), file_progress: HashMap::new(),
-            gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(),
+            gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(), inline_cache: chat_ui::InlineCache::new(),
+            #[cfg(target_os="android")]
+            text_pending: None,
             #[cfg(target_os = "windows")]
             recorder: None,
             #[cfg(target_os = "windows")]
@@ -186,7 +205,7 @@ impl Easy {
         let mut create = false;
         egui::Window::new("Новая группа").open(&mut open).constrain_to(safe).show(ctx, |ui| {
             ui.label("Название");
-            ui.text_edit_singleline(&mut self.group_name);
+            field!(self,ui,group_name,"Название группы",ui.available_width(),34.0,native_input::Target::GroupName);
             ui.label("Выберите от 2 до 15 устройств");
             egui::ScrollArea::vertical().max_height((safe.height()*0.5).max(100.0)).show(ui, |ui| {
                 let mut devices: Vec<_> = self.chats.values().collect();
@@ -221,7 +240,7 @@ impl Easy {
         let Some(i) = self.groups.iter().position(|g|g.info.id==key) else { self.group_selected = None; return; };
         let own = self.net.as_ref().map(|n|n.who.clone());
         ui.horizontal(|ui| {
-            if narrow && ui.button("‹").clicked() { self.group_selected = None; }
+            if narrow && chat_ui::icon(ui,"back",true).clicked() { self.group_selected = None; }
             ui.heading(&self.groups[i].info.name);
         });
         let g = &self.groups[i];
@@ -243,9 +262,14 @@ impl Easy {
                                 ui.label(RichText::new(name).strong());
                                 ui.label(format!("{:.2} МБ",*len as f64/1e6));
                                 let kind=Kind::from_name(name);
+                                if self.inline_cache.show(ui,path,kind,
+                                    #[cfg(target_os="android")] self.android_app.as_ref(),
+                                    #[cfg(target_os="android")] &self.data) {
+                                    action=Some((name.clone(),path.clone(),if kind==Kind::Photo {0} else {1}));
+                                }
                                 ui.horizontal_wrapped(|ui| {
                                     if kind==Kind::Photo && ui.button("Смотреть").clicked() {action=Some((name.clone(),path.clone(),0));}
-                                    if matches!(kind,Kind::Audio|Kind::Video) && ui.button("▶").clicked() {action=Some((name.clone(),path.clone(),1));}
+                                    if matches!(kind,Kind::Audio|Kind::Video) && ui.button("Играть").clicked() {action=Some((name.clone(),path.clone(),1));}
                                     if ui.button(if cfg!(target_os="android") {"Сохранить как…"} else {"Папка"}).clicked() {action=Some((name.clone(),path.clone(),2));}
                                 });
                                 if mine {
@@ -295,8 +319,8 @@ impl Easy {
                 self.pick_android(key.clone());
             }
             let width = (ui.available_width()-62.0).max(40.0);
-            let input = ui.add_sized([width,40.0],egui::TextEdit::singleline(&mut self.group_draft).hint_text("Сообщение группе"));
-            send = ui.button("➤").clicked() || (input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)));
+            let input = field!(self,ui,group_draft,"Сообщение группе",width,40.0,native_input::Target::GroupDraft(key.clone()));
+            send = chat_ui::icon(ui,"send",true).clicked() || (input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)));
         });
         if send {
             if let Some(sender) = own {
@@ -441,14 +465,14 @@ impl Easy {
             if ui.button("+ Группа").clicked() { self.group_new = true; }
         });
         for g in &self.groups {
-            if ui.selectable_label(self.group_selected.as_ref()==Some(&g.info.id), format!("◉  {}  ·  {}",g.info.name,g.info.members.len())).clicked() {
+            if ui.selectable_label(self.group_selected.as_ref()==Some(&g.info.id), format!("Группа: {}  ·  {}",g.info.name,g.info.members.len())).clicked() {
                 self.group_selected = Some(g.info.id.clone()); self.selected = None; self.group_draft.clear();
             }
         }
         if !self.groups.is_empty() {ui.separator();}
         ui.label(RichText::new("Локальная сеть · без серверов").weak().small());
         ui.add_space(6.0);
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Поиск устройства").desired_width(f32::INFINITY));
+        field!(self,ui,search,"Поиск устройства",ui.available_width(),34.0,native_input::Target::Search);
         let query = self.search.trim().to_lowercase();
         let mut keys: Vec<_> = self.chats.keys().filter(|k| self.chats[*k].peer.who.name.to_lowercase().contains(&query)).cloned().collect();
         keys.sort_by_key(|k| (!online(&self.chats[k]), self.chats[k].peer.who.name.to_lowercase()));
@@ -599,7 +623,7 @@ impl Easy {
         let mut action: Option<(String, PathBuf, u8)> = None;
         egui::Window::new("Галерея файлов").open(&mut open).constrain_to(safe).default_width((safe.width() - 32.0).clamp(240.0, 680.0)).show(ctx, |ui| {
             ui.label("Все вложения из вашей переписки");
-            if ui.text_edit_singleline(&mut self.gallery_search).changed() { self.gallery_page = 0; }
+            if field!(self,ui,gallery_search,"Поиск файлов",ui.available_width(),34.0,native_input::Target::GallerySearch).changed() { self.gallery_page = 0; }
             ui.horizontal_wrapped(|ui| {
                 for (kind, label) in [(None,"Все"),(Some(Kind::Photo),"Фото"),(Some(Kind::Video),"Видео"),(Some(Kind::Audio),"Аудио"),(Some(Kind::File),"Файлы")] {
                     if ui.selectable_label(self.gallery_kind == kind, label).clicked() { self.gallery_kind = kind; self.gallery_page = 0; }
@@ -652,7 +676,7 @@ impl Easy {
                                 ui.label(RichText::new(format!("{} · {:.2} МБ · {} · {}",kind.label(),*len as f64/1e6,peer,if *mine {"Отправлено"} else {"Получено"})).weak().small());
                                 ui.horizontal_wrapped(|ui| {
                                     if *kind == Kind::Photo && ui.button("Смотреть").clicked() { action = Some((name.clone(), path.clone(), 0)); }
-                                    if matches!(kind, Kind::Audio | Kind::Video) && ui.button("▶").clicked() { action = Some((name.clone(), path.clone(), 1)); }
+                                    if matches!(kind, Kind::Audio | Kind::Video) && ui.button("Играть").clicked() { action = Some((name.clone(), path.clone(), 1)); }
                                     if ui.button(if cfg!(target_os = "android") {"Сохранить как…"} else {"Папка"}).clicked() { action = Some((name.clone(), path.clone(), 2)); }
                                 });
                             });
@@ -695,6 +719,28 @@ impl Easy {
             if !self.quitting && self.tray_enabled && ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+        }
+    }
+    #[cfg(target_os = "android")]
+    fn poll_native_text(&mut self) {
+        let Some(p)=self.text_pending.as_ref() else{return;};
+        let path=native_input::result_path(&self.data,&p.token);
+        if !path.exists() {
+            if p.started.elapsed()>Duration::from_secs(600){self.text_pending=None;}
+            return;
+        }
+        let p=self.text_pending.take().unwrap();
+        let result=storage::load::<native_input::ResultText>(&path);
+        let _=std::fs::remove_file(path);
+        if let Ok(native_input::ResultText{text:Some(text)})=result {
+            use native_input::Target::*;
+            match p.target {
+                Draft(id) if self.selected.as_ref()==Some(&id)=>self.draft=text,
+                GroupDraft(id) if self.group_selected.as_ref()==Some(&id)=>self.group_draft=text,
+                Search=>self.search=text,ChatSearch=>self.chat_search=text,GroupName=>self.group_name=text,
+                GallerySearch=>{self.gallery_search=text;self.gallery_page=0;},Name=>self.name_edit=text,
+                _=>{}
             }
         }
     }
@@ -745,7 +791,7 @@ impl Easy {
     fn conversation(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let Some(id) = self.selected.clone() else { ui.centered_and_justified(|ui| { ui.label("Выберите устройство, чтобы начать общение"); }); return; };
         ui.horizontal(|ui| {
-            if narrow && ui.button("‹").clicked() { self.selected = None; }
+            if narrow && chat_ui::icon(ui,"back",true).clicked() { self.selected = None; }
             if let Some(c) = self.chats.get(&id) { ui.heading(&c.peer.who.name); }
         });
         ui.separator();
@@ -761,7 +807,7 @@ impl Easy {
         });
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 90.0).max(40.0);
-            ui.add_sized([width, 28.0], egui::TextEdit::singleline(&mut self.chat_search).hint_text("Поиск по чату"));
+            field!(self,ui,chat_search,"Поиск по чату",width,32.0,native_input::Target::ChatSearch);
             ui.toggle_value(&mut self.show_files, "Файлы");
         });
         let filter = self.chat_search.trim().to_lowercase();
@@ -809,9 +855,15 @@ impl Easy {
                                             }
                                         } else if message.mine {ui.label(RichText::new("Доставлено").weak().small());}
                                         let kind = Kind::from_name(name);
+                                        if self.inline_cache.show(ui,path,kind,
+                                            #[cfg(target_os="android")] self.android_app.as_ref(),
+                                            #[cfg(target_os="android")] &self.data) {
+                                            if kind==Kind::Photo {preview_request=Some((name.clone(),path.clone()));}
+                                            else {play_request=Some((name.clone(),path.clone()));}
+                                        }
                                         ui.label(RichText::new(kind.label()).weak().small());
                                         if kind == Kind::Photo && ui.button("Посмотреть фото").clicked() { preview_request = Some((name.clone(), path.clone())); }
-                                        if matches!(kind, Kind::Audio | Kind::Video) && ui.button("▶ Воспроизвести").clicked() { play_request = Some((name.clone(), path.clone())); }
+                                        if matches!(kind, Kind::Audio | Kind::Video) && ui.button("Воспроизвести").clicked() { play_request = Some((name.clone(), path.clone())); }
                                         #[cfg(not(target_os = "android"))]
                                         if ui.button("Показать в папке").clicked() { folder_request = path.parent().map(|p| p.to_path_buf()); }
                                         #[cfg(target_os = "android")]
@@ -853,11 +905,11 @@ impl Easy {
                 { self.pick_android(id.clone()); }
             }
             #[cfg(any(target_os = "android",target_os = "windows"))]
-            if ui.add_enabled(connected, egui::Button::new("🎙").min_size(egui::vec2(34.0,40.0))).on_hover_text("Голосовое сообщение").clicked() { self.voice(id.clone()); }
+            if chat_ui::icon(ui,"mic",connected).on_hover_text("Голосовое сообщение").clicked() { self.voice(id.clone()); }
             let width = (ui.available_width() - 55.0).max(30.0);
-            let input = ui.add_sized([width, 40.0], egui::TextEdit::singleline(&mut self.draft).hint_text("Сообщение"));
+            let input = field!(self,ui,draft,"Сообщение",width,40.0,native_input::Target::Draft(id.clone()));
             let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("➤").clicked() || enter) && !self.draft.trim().is_empty() {
+            if (chat_ui::icon(ui,"send",true).clicked() || enter) && !self.draft.trim().is_empty() {
                 let text = std::mem::take(&mut self.draft);
                 self.queue_text(&id, text);
             }
@@ -871,6 +923,9 @@ impl eframe::App for Easy {
         self.poll_tray(ctx);
         #[cfg(target_os = "android")]
         self.poll_android_files();
+        #[cfg(target_os="android")]
+        self.poll_native_text();
+        self.inline_cache.poll(ctx);
         #[cfg(target_os = "android")]
         if !self.background_initialized {
             self.background_initialized = true;
@@ -931,7 +986,7 @@ impl eframe::App for Easy {
                 ui.painter().circle_filled(r.center(), 11.0, avatar_color(self.avatar));
                 ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initials(&self.name_edit), egui::FontId::proportional(11.0), Color32::WHITE);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("⚙").on_hover_text("Настройки").clicked() { self.settings = !self.settings; }
+                    if chat_ui::icon(ui,"settings",true).on_hover_text("Настройки").clicked() { self.settings = !self.settings; }
                     if ui.button("Файлы").clicked() { self.gallery = !self.gallery; }
                 });
             });
@@ -970,7 +1025,7 @@ impl eframe::App for Easy {
                 egui::Window::new("Аудиоплеер").constrain_to(safe).open(&mut open).show(ctx, |ui| {
                     ui.label(&p.name);
                     ui.horizontal(|ui| {
-                        if ui.button(if p.paused {"▶"} else {"Пауза"}).clicked() { if let Err(e) = p.toggle() { self.status = e; } }
+                        if ui.button(if p.paused {"Играть"} else {"Пауза"}).clicked() { if let Err(e) = p.toggle() { self.status = e; } }
                         if ui.button("С начала").clicked() { if let Err(e) = p.restart() { self.status = e; } }
                     });
                 });
@@ -982,7 +1037,7 @@ impl eframe::App for Easy {
             egui::Window::new("Настройки").constrain_to(safe).open(&mut open).collapsible(false).show(ctx, |ui| {
                 if ui.checkbox(&mut self.dark, "Тёмная тема").changed() { apply_theme(ctx, self.dark); }
                 ui.label("Имя устройства");
-                ui.text_edit_singleline(&mut self.name_edit);
+                field!(self,ui,name_edit,"Имя устройства",ui.available_width(),34.0,native_input::Target::Name);
                 if ui.button("Сохранить имя").clicked() {
                     if let Some(n) = &mut self.net {
                         if let Err(e) = n.rename(&self.data, &self.name_edit) { self.status = e.to_string(); }
@@ -1066,6 +1121,14 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = if dark { Color32::from_rgb(20, 25, 32) } else { Color32::from_rgb(248, 249, 251) };
     v.window_fill = v.panel_fill;
+    if dark {
+        v.override_text_color = Some(Color32::from_rgb(235,238,243));
+        v.widgets.inactive.fg_stroke.color=Color32::from_rgb(225,229,235);
+        v.widgets.noninteractive.fg_stroke.color=Color32::from_rgb(180,188,199);
+        v.widgets.inactive.bg_fill=Color32::from_rgb(43,51,62);
+        v.widgets.hovered.bg_fill=Color32::from_rgb(57,66,79);
+        v.extreme_bg_color=Color32::from_rgb(28,34,42);
+    }
     v.selection.bg_fill = if dark { Color32::from_rgb(78, 70, 32) } else { Color32::from_rgb(255, 238, 154) };
     v.selection.stroke.color = accent(dark);
     ctx.set_visuals(v);

@@ -45,3 +45,8 @@ pub fn voice(app: &AndroidApp, peer: String) -> Result<Pending, String> {
 pub fn play(app: &AndroidApp, name: &str, path: &std::path::Path, video: bool) -> Result<(), String> {
     call(app, "easyPlay", &[path.to_str().ok_or("Invalid path")?, name, if video { "video" } else { "audio" }])
 }
+
+pub fn edit_text(app:&AndroidApp,token:&str,title:&str,text:&str)->Result<(),String> {call(app,"easyEditText",&[token,title,text])}
+pub fn video_thumb(app:&AndroidApp,path:&std::path::Path,out:&std::path::Path)->Result<(),String>{
+    call(app,"easyVideoThumb",&[path.to_str().ok_or("Invalid path")?,out.to_str().ok_or("Invalid path")?])
+}
