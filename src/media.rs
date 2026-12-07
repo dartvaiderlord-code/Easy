@@ -36,7 +36,7 @@ mod tests {
 pub enum Preview { Still(image::RgbaImage), Animated(Vec<(image::RgbaImage,u64)>) }
 pub fn preview(path:&Path)->Result<Preview,Box<dyn std::error::Error>>{
     use image::{AnimationDecoder,ImageDecoder};
-    if !path.extension().and_then(|e|e.to_str()).map(|e|e.eq_ignore_ascii_case("gif")).unwrap_or(false) {
+    if image::ImageReader::open(path)?.with_guessed_format()?.format()!=Some(image::ImageFormat::Gif) {
         return Ok(Preview::Still(image(path,360)?));
     }
     if std::fs::metadata(path)?.len()>32*1024*1024{return Err("GIF too large".into());}
@@ -44,23 +44,73 @@ pub fn preview(path:&Path)->Result<Preview,Box<dyn std::error::Error>>{
     let mut limits=image::Limits::default();
     limits.max_image_width=Some(2048);limits.max_image_height=Some(2048);limits.max_alloc=Some(32*1024*1024);
     decoder.set_limits(limits)?;
-    let mut frames:Vec<(image::RgbaImage,u64)>=Vec::new();let mut bytes=0usize;let mut total=0u64;
-    for frame in decoder.into_frames(){
+    const BUDGET:usize=3*1024*1024;
+    const MAX_FRAMES:usize=180;
+    let mut frames:Vec<(image::RgbaImage,u64)>=Vec::new();
+    let mut total=0u64;
+    let mut side=240u32;
+    let mut stride=1usize;
+    let mut bytes=0usize;
+    for (i,frame) in decoder.into_frames().enumerate(){
         let frame=frame?;
         let (n,d)=frame.delay().numer_denom_ms();
-        let delay=(n as u64/d.max(1) as u64).clamp(40,10000);
-        let img=image::DynamicImage::ImageRgba8(frame.into_buffer()).thumbnail(240,240).to_rgba8();
-        bytes+=img.as_raw().len();total+=delay;
-        if bytes>3*1024*1024||frames.len()>=90||total>30000{
-            return Ok(Preview::Still(frames.into_iter().next().map(|(img,_)|img).unwrap_or(img)));
+        total=total.saturating_add((n as u64/d.max(1) as u64).clamp(20,10000));
+        if i%stride!=0{
+            if let Some(last)=frames.last_mut(){last.1=total;}
+            continue;
         }
+        let img=image::DynamicImage::ImageRgba8(frame.into_buffer()).thumbnail(side,side).to_rgba8();
+        bytes+=img.as_raw().len();
         frames.push((img,total));
+        while bytes>BUDGET&&side>64{
+            side=(side*3/4).max(64);
+            bytes=0;
+            for (img,_) in &mut frames{
+                let factor=(side as f32/img.width().max(img.height()).max(1) as f32).min(1.0);
+                let w=(img.width() as f32*factor).round().max(1.0) as u32;
+                let h=(img.height() as f32*factor).round().max(1.0) as u32;
+                *img=image::imageops::thumbnail(img,w,h);
+                bytes+=img.as_raw().len();
+            }
+        }
+        if frames.len()>=MAX_FRAMES||bytes>BUDGET{
+            // Merge pairs, keeping the first visual frame and both durations.
+            let mut reduced=Vec::with_capacity(frames.len()/2+1);
+            let mut iter=frames.drain(..);
+            while let Some((img,end))=iter.next(){
+                let end=iter.next().map(|(_,e)|e).unwrap_or(end);
+                reduced.push((img,end));
+            }
+            drop(iter);
+            frames=reduced;
+            stride=stride.saturating_mul(2);
+            bytes=frames.iter().map(|(img,_)|img.as_raw().len()).sum();
+        }
     }
     match frames.len(){0=>Err("Empty GIF".into()),1=>Ok(Preview::Still(frames.pop().unwrap().0)),_=>Ok(Preview::Animated(frames))}
 }
 #[cfg(test)]
 mod gif_tests{
     use super::*;
+    #[test] fn long_gif_stays_animated(){
+        let p=std::env::temp_dir().join(format!("{}.bin",uuid::Uuid::new_v4()));
+        {
+            let mut e=image::codecs::gif::GifEncoder::new(std::fs::File::create(&p).unwrap());
+            for i in 0..200u16{
+                let color=[i as u8,255-i as u8,0,255];
+                e.encode_frame(image::Frame::from_parts(image::RgbaImage::from_pixel(128,96,image::Rgba(color)),0,0,image::Delay::from_numer_denom_ms(200,1))).unwrap();
+            }
+        }
+        match preview(&p).unwrap(){
+            Preview::Animated(f)=>{
+                assert!(f.len()>1&&f.len()<=180);
+                assert_eq!(f.last().unwrap().1,40000);
+                assert!(f.iter().map(|(img,_)|img.as_raw().len()).sum::<usize>()<=3*1024*1024);
+            },
+            _=>panic!("long GIF must not become a still image")
+        }
+        std::fs::remove_file(p).unwrap();
+    }
     #[test] fn animated_preview(){
         assert_eq!(Kind::from_name("ANIMATION.GIF"),Kind::Photo);
         let p=std::env::temp_dir().join(format!("{}.gif",uuid::Uuid::new_v4()));

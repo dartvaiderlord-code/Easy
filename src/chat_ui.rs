@@ -100,8 +100,8 @@ impl InlineCache {
                 let key=path.to_path_buf();
                 self.entries.insert(key.clone(),Thumb::Loading);self.order.push_back(key.clone());
                 if kind==Kind::Photo {
-                    let tx=self.tx.clone();self.active+=1;
-                    std::thread::spawn(move||{let img=media::preview(&key).ok();let _=tx.send((key,img));});
+                    let tx=self.tx.clone();let ctx=ui.ctx().clone();self.active+=1;
+                    std::thread::spawn(move||{let img=media::preview(&key).ok();let _=tx.send((key,img));ctx.request_repaint();});
                 } else {
                     #[cfg(target_os="android")]
                     {

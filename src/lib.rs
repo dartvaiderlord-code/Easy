@@ -53,6 +53,8 @@ struct Easy {
     #[cfg(target_os="android")]
     composer_surface_height: i32,
     #[cfg(target_os="android")]
+    composer_height: f32,
+    #[cfg(target_os="android")]
     composer_open: bool,
     #[cfg(target_os="android")]
     composer_staged: usize,
@@ -124,6 +126,8 @@ impl Easy {
             composer_top:0,
             #[cfg(target_os="android")]
             composer_surface_height:0,
+            #[cfg(target_os="android")]
+            composer_height:52.0,
             #[cfg(target_os="android")]
             composer_open:false,
             #[cfg(target_os="android")]
@@ -835,6 +839,7 @@ impl Easy {
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Поиск по чату").clicked(){self.chat_filter_open=!self.chat_filter_open;self.chat_menu=false;}
                 if ui.button("Вложения").clicked(){self.show_files=!self.show_files;self.chat_menu=false;}
+                if ui.button("Настройки").clicked(){self.settings=true;self.chat_menu=false;}
                 let available=self.chats.get(&id).map(online).unwrap_or(false)&&self.net.is_some()&&!self.speed_testing;
                 if ui.add_enabled(available,egui::Button::new("Тест скорости")).clicked(){
                     if let (Some(net),Some(c))=(&self.net,self.chats.get(&id)){self.speed_testing=true;self.speed_result="Измерение…".into();net.speed_test(c.peer.clone());}
@@ -847,7 +852,11 @@ impl Easy {
         }
         if self.show_files{if ui.button("Показать все сообщения").clicked(){self.show_files=false;}}
         let filter = self.chat_search.trim().to_lowercase();
-        let room = (ui.available_height() - (if cfg!(target_os="android"){60.0}else{54.0}) - if self.progress.contains_key(&id) {24.0}else{0.0}).max(24.0);
+        #[cfg(target_os="android")]
+        let composer_space=self.composer_height;
+        #[cfg(not(target_os="android"))]
+        let composer_space=42.0;
+        let room = (ui.available_height() - (composer_space+12.0) - if self.progress.contains_key(&id) {24.0}else{0.0}).max(24.0);
         let mut preview_request = None;
         let mut play_request = None;
         let mut file_request:Option<(String,PathBuf)>=None;
@@ -982,7 +991,7 @@ impl Easy {
         #[cfg(target_os="android")]
         {
             // Reserve space for the only native composer; no Rust buttons or placeholder.
-            let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),48.0),egui::Sense::hover());
+            let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),self.composer_height),egui::Sense::hover());
             self.composer_rect=Some(r);
         }
         #[cfg(not(target_os="android"))]
@@ -1018,6 +1027,7 @@ impl eframe::App for Easy {
                 if let Ok(state)=android_files::composer_read(app){
                     self.composer_bottom=state.bottom;
                     self.composer_top=state.top;self.composer_surface_height=state.height;
+                    if state.composer_height>0 {self.composer_height=(state.composer_height as f32/ctx.pixels_per_point().max(0.1)).max(32.0);}
                     self.composer_open=state.open;self.composer_staged=state.staged;
                     let pick=state.pick&&self.selected.as_ref()==Some(&state.key);
                     let voice=state.voice&&self.selected.as_ref()==Some(&state.key);
@@ -1041,6 +1051,9 @@ impl eframe::App for Easy {
             self.background_initialized = true;
             if self.background { if let Some(app) = &self.android_app { if let Err(e) = android_files::background(app,true) { self.status = e; self.background = false; } } }
         }
+        #[cfg(target_os="android")]
+        ctx.request_repaint_after(Duration::from_millis(if self.composer_open {100}else{250}));
+        #[cfg(not(target_os="android"))]
         ctx.request_repaint_after(Duration::from_millis(250));
         let mut safe = ctx.screen_rect();
         #[cfg(target_os = "android")]
@@ -1050,9 +1063,12 @@ impl eframe::App for Easy {
             // when an OEM reports an empty or full-surface rectangle.
             let scale=ctx.pixels_per_point().max(0.1);
             let (top,bottom)=if self.composer_surface_height>0 {
-                let ratio=safe.height()/self.composer_surface_height as f32;
-                ((self.composer_top as f32*ratio).clamp(24.0,56.0),
-                 (self.composer_bottom as f32*ratio).max(28.0).min((safe.height()-150.0).max(28.0)))
+                // Use physical pixel insets and avoid counting an already resized surface twice.
+                let already_resized=(self.composer_surface_height as f32-safe.height()*scale).max(0.0);
+                let top=(self.composer_top as f32/scale).clamp(0.0,56.0);
+                let bottom=((self.composer_bottom as f32-already_resized)/scale).max(0.0)
+                    .min((safe.height()-top-80.0).max(0.0));
+                (top,bottom)
             }else{
                 let mut top=24.0_f32;let mut bottom=28.0_f32;
                 if let Some(app)=&self.android_app{
@@ -1128,8 +1144,20 @@ impl eframe::App for Easy {
         }
         if self.settings {
             let mut open = true;
-            egui::Window::new("Настройки").constrain_to(safe).open(&mut open).collapsible(false).show(ctx, |ui| {
-                if ui.checkbox(&mut self.dark, "Тёмная тема").changed() { apply_theme(ctx, self.dark); }
+            egui::Window::new("Настройки").constrain_to(safe).open(&mut open).collapsible(false)
+                .resizable(false).default_width((safe.width()-32.0).clamp(220.0,360.0))
+                .show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height((safe.height()-90.0).max(60.0)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y=9.0;
+                ui.label(RichText::new("Оформление").strong());
+                let old=self.dark;
+                ui.horizontal(|ui|{
+                    ui.selectable_value(&mut self.dark,false,"Светлая");
+                    ui.selectable_value(&mut self.dark,true,"Тёмная");
+                });
+                if old!=self.dark {apply_theme(ctx,self.dark);}
+                ui.separator();
+                ui.label(RichText::new("Устройство").strong());
                 ui.label("Имя устройства");
                 field!(self,ui,name_edit,"Имя устройства",ui.available_width(),34.0,native_input::Target::Name);
                 if ui.button("Сохранить имя").clicked() {
@@ -1138,11 +1166,11 @@ impl eframe::App for Easy {
                         else { self.name_edit = n.who.name.clone(); }
                     }
                 }
-                ui.label("Цвет локального аватара");
-                ui.horizontal(|ui| { for i in 0..4 {
+                ui.collapsing("Цвет аватара",|ui| { for i in 0..4 {
                     if ui.selectable_label(self.avatar == i, format!("Цвет {}",i+1)).clicked() { self.avatar = i; }
                 }});
                 ui.separator();
+                ui.label(RichText::new("Сообщения и файлы").strong());
                 #[cfg(target_os = "android")]
                 if ui.checkbox(&mut self.background, "Получать сообщения в фоне").changed() {
                     if let Some(app) = &self.android_app {
@@ -1169,6 +1197,7 @@ impl eframe::App for Easy {
                     }
                 }
                 ui.separator();
+                ui.label(RichText::new("Передача файлов").strong());
                 ui.label("Скорость исходящей передачи (на файл)");
                 ui.selectable_value(&mut self.unlimited, true, "Без ограничений");
                 ui.selectable_value(&mut self.unlimited, false, "Ограничить скорость");
@@ -1178,8 +1207,12 @@ impl eframe::App for Easy {
                     ui.add(egui::Slider::new(&mut self.limit, 1..=10000).logarithmic(true).suffix(" Мбит/с"));
                 }
                 ui.label(RichText::new("Применяется к новым передачам").weak().small());
-                ui.label(format!("Файлы: {}", self.data.join("received").display()));
-                ui.label("Предварительная версия: трафик не зашифрован.");
+                ui.collapsing("О приложении",|ui|{
+                    ui.label(format!("Easy {}",env!("CARGO_PKG_VERSION")));
+                    ui.label(format!("Файлы: {}", self.data.join("received").display()));
+                });
+                ui.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
+                });
             });
             self.settings = open;
             self.save_settings();
@@ -1226,14 +1259,14 @@ fn avatar_color(i: u8) -> Color32 {
 fn accent(dark: bool) -> Color32 { if dark { Color32::from_rgb(246, 221, 78) } else { Color32::from_rgb(135, 105, 0) } }
 fn apply_theme(ctx:&egui::Context,dark:bool){
     let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
-    v.panel_fill=if dark{Color32::from_rgb(38,38,41)}else{Color32::from_rgb(250,251,252)};
+    v.panel_fill=if dark{Color32::from_rgb(46,46,49)}else{Color32::from_rgb(247,247,245)};
     v.window_fill=if dark{Color32::from_rgb(51,51,55)}else{Color32::WHITE};
     v.override_text_color=Some(if dark{Color32::from_rgb(235,238,244)}else{Color32::from_rgb(29,34,44)});
     v.widgets.inactive.bg_fill=if dark{Color32::from_rgb(60,60,64)}else{Color32::from_rgb(234,237,242)};
     v.widgets.hovered.bg_fill=if dark{Color32::from_rgb(53,53,57)}else{Color32::from_rgb(220,225,230)};
     v.widgets.noninteractive.fg_stroke.color=if dark{Color32::from_rgb(174,184,197)}else{Color32::from_rgb(89,101,115)};
     v.extreme_bg_color=v.widgets.inactive.bg_fill;
-    v.selection.bg_fill=Color32::from_rgb(125,103,30);
+    v.selection.bg_fill=if dark{Color32::from_rgb(125,103,30)}else{Color32::from_rgb(255,230,119)};
     v.selection.stroke.color=accent(dark);
     for w in [&mut v.widgets.inactive,&mut v.widgets.hovered,&mut v.widgets.active]{w.corner_radius=egui::CornerRadius::same(12);}
     ctx.set_visuals(v);

@@ -41,7 +41,7 @@ public final class EasyActivity extends NativeActivity {
     private int importing=0;
     private android.widget.TextView attachmentCount;
     private long editorGeneration=0;
-    private volatile int safeTop=0,safeBottom=0,surfaceHeight=0;
+    private volatile int safeTop=0,safeBottom=0,surfaceHeight=0,composerHeight=0;
     private synchronized void snapshot(String key,String text){composerKey=key;composerSnapshot=text;}
     private void closeComposer(){if(composerPopup!=null)composerPopup.dismiss();}
     private android.view.View nativeSurface(){
@@ -74,8 +74,22 @@ public final class EasyActivity extends NativeActivity {
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         if(loc[1]<=2)top=Math.max(top,barSize("status_bar_height",24));
         if(loc[1]+surfaceHeight>=dm.heightPixels-2)bottom=Math.max(bottom,barSize("navigation_bar_height",24));
-        safeTop=Math.max(top,barSize("status_bar_height",24));
-        safeBottom=Math.max(bottom,barSize("navigation_bar_height",24));
+        // The native surface can stay fullscreen while the separate popup moves above the IME.
+        composerHeight=(int)(52*getResources().getDisplayMetrics().density);
+        if(composerPopup!=null&&composerPopup.isShowing()){
+            android.view.View row=composerPopup.getContentView();
+            if(row.isShown()&&row.getHeight()>0){
+                int[] p=new int[2];row.getLocationOnScreen(p);
+                android.graphics.Rect popupVisible=new android.graphics.Rect();
+                row.getWindowVisibleDisplayFrame(popupVisible);
+                composerHeight=row.getHeight();
+                int edge=p[1]+composerHeight;
+                if(popupVisible.bottom>0)edge=Math.min(edge,popupVisible.bottom);
+                bottom=Math.max(bottom,Math.max(0,loc[1]+surfaceHeight-edge));
+            }
+        }
+        safeTop=Math.max(0,top);
+        safeBottom=Math.max(0,bottom);
     }
     private int barSize(String name,int fallbackDp){
         int id=getResources().getIdentifier(name,"dimen","android");
@@ -84,7 +98,20 @@ public final class EasyActivity extends NativeActivity {
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);updateSafeArea();}
     public void easyComposer(String key,String initial,String geometry,String dark){
         runOnUiThread(()->{
-            updateSafeArea();composerDark="1".equals(dark);
+            updateSafeArea();
+            boolean nextDark="1".equals(dark);
+            if(nextDark!=composerDark&&composerPopup!=null)closeComposer();
+            composerDark=nextDark;
+            android.view.Window window=getWindow();
+            window.setStatusBarColor(composerDark?0xff2e2e31:0xfff7f7f5);
+            window.setNavigationBarColor(composerDark?0xff2e2e31:0xfff7f7f5);
+            android.view.View decor=window.getDecorView();
+            int flags=decor.getSystemUiVisibility();
+            if(android.os.Build.VERSION.SDK_INT>=23){
+                int mask=android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if(android.os.Build.VERSION.SDK_INT>=26)mask|=android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                decor.setSystemUiVisibility(composerDark?flags&~mask:flags|mask);
+            }
             if(!key.isEmpty()&&!geometry.isEmpty())android.util.Log.i("EasyComposer","layout="+geometry+" safe="+safeTop+","+safeBottom+" height="+surfaceHeight);
             if(key.isEmpty()||!visible){closeComposer();return;}
             synchronized(this){if(!key.equals(composerKey)){closeComposer();discardStaged();editorGeneration++;composerKey=key;composerSnapshot=initial;composerSend=false;composerPick=false;composerVoice=false;}}
@@ -117,7 +144,7 @@ public final class EasyActivity extends NativeActivity {
             row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(pad,pad/2,pad,pad/2);
-            row.setBackgroundColor(composerDark?0xff262629:0xfffafbfc);
+            row.setBackgroundColor(composerDark?0xff2e2e31:0xfff7f7f5);
             composer=new ImageEditText();
             android.widget.TextView plus=new android.widget.TextView(this);
             plus.setText("+");plus.setTextSize(28);plus.setGravity(android.view.Gravity.CENTER);
@@ -200,7 +227,7 @@ public final class EasyActivity extends NativeActivity {
     }
     public synchronized String easyComposerRead(){
         runOnUiThread(()->updateSafeArea());
-        try{JSONObject obj=new JSONObject();obj.put("key",composerKey);obj.put("text",composerSnapshot);obj.put("send",composerSend);obj.put("open",composerOpen);obj.put("pick",composerPick);obj.put("voice",composerVoice);composerVoice=false;obj.put("attachments",new JSONArray(submittedImages));obj.put("staged",stagedImages.size()+importing);submittedImages.clear();composerPick=false;obj.put("top",safeTop);obj.put("bottom",safeBottom);obj.put("height",surfaceHeight);composerSend=false;return obj.toString();}catch(Exception e){return "{}";}
+        try{JSONObject obj=new JSONObject();obj.put("key",composerKey);obj.put("text",composerSnapshot);obj.put("send",composerSend);obj.put("open",composerOpen);obj.put("pick",composerPick);obj.put("voice",composerVoice);composerVoice=false;obj.put("attachments",new JSONArray(submittedImages));obj.put("staged",stagedImages.size()+importing);submittedImages.clear();composerPick=false;obj.put("top",safeTop);obj.put("bottom",safeBottom);obj.put("height",surfaceHeight);obj.put("composerHeight",composerHeight);composerSend=false;return obj.toString();}catch(Exception e){return "{}";}
     }
     public void easyComposerSubmit(String key){
         runOnUiThread(()->{
