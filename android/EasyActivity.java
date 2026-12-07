@@ -18,10 +18,139 @@ public final class EasyActivity extends NativeActivity {
     private static final long MAX = 64L * 1024 * 1024 * 1024;
     private String token, source;
     private boolean busy;
+    private android.media.MediaRecorder recorder;
+    private android.app.AlertDialog recordingDialog;
+    private String recordToken;
+    private File recordFile;
     static volatile boolean visible;
     @Override protected void onStart() { super.onStart(); visible = true; }
     @Override protected void onStop() { visible = false; super.onStop(); }
-    @Override protected void onDestroy() { stopService(new Intent(this, EasyService.class)); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        if (recorder != null || recordToken != null) finishVoice(false);
+        stopService(new Intent(this, EasyService.class)); super.onDestroy();
+    }
+    public void easyVoice(String request) {
+        runOnUiThread(() -> {
+            if (busy || recordToken != null) { finishResult(request, null, "Another file operation is active"); return; }
+            recordToken = request;
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 6004);
+            } else beginVoice();
+        });
+    }
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(requestCode, permissions, grants);
+        if (requestCode == 6004 && recordToken != null) {
+            if (grants.length > 0 && grants[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) beginVoice();
+            else { finishResult(recordToken, null, "Нет разрешения на микрофон"); recordToken = null; }
+        }
+    }
+    private void beginVoice() {
+        try {
+            File dir = new File(getFilesDir(), "voice");
+            if (!dir.exists() && !dir.mkdirs()) throw new IOException("Cannot create voice folder");
+            recordFile = new File(dir, "voice-" + UUID.randomUUID() + ".m4a");
+            recorder = new android.media.MediaRecorder();
+            recorder.setAudioSource(android.media.MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC);
+            recorder.setAudioSamplingRate(24000);
+            recorder.setAudioEncodingBitRate(48000);
+            recorder.setAudioChannels(1);
+            recorder.setOutputFile(recordFile.getAbsolutePath());
+            recorder.setMaxDuration(300000);
+            recorder.setOnInfoListener((r, what, extra) -> {
+                if (what == android.media.MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) finishVoice(true);
+            });
+            recorder.prepare(); recorder.start();
+            recordingDialog = new android.app.AlertDialog.Builder(this).setTitle("Голосовое сообщение")
+                .setMessage("Идёт запись · максимум 5 минут")
+                .setPositiveButton("Отправить", (d,w) -> finishVoice(true))
+                .setNegativeButton("Отмена", (d,w) -> finishVoice(false))
+                .setOnCancelListener(d -> finishVoice(false)).create();
+            recordingDialog.show();
+        } catch (Exception e) {
+            String request = recordToken;
+            finishVoice(false);
+            if (request != null) finishResult(request, null, e.toString());
+        }
+    }
+    private void finishVoice(boolean send) {
+        String request = recordToken;
+        recordToken = null;
+        File file = recordFile; recordFile = null;
+        boolean valid = false;
+        if (recorder != null) {
+            try { recorder.stop(); valid = true; } catch (Exception ignored) {}
+            recorder.release(); recorder = null;
+        }
+        if (recordingDialog != null) { recordingDialog.dismiss(); recordingDialog = null; }
+        if (request == null) return;
+        JSONArray result = new JSONArray();
+        if (send && valid && file != null && file.length() > 0) result.put(file.getAbsolutePath());
+        else if (file != null) file.delete();
+        finishResult(request, result, send && result.length() == 0 ? "Не удалось записать звук" : null);
+    }
+    public void easyPlay(String path, String name, String kind) {
+        runOnUiThread(() -> {
+            if (!new File(path).isFile()) {
+                android.widget.Toast.makeText(this, "Файл не найден", android.widget.Toast.LENGTH_SHORT).show(); return;
+            }
+            if ("video".equals(kind)) {
+                android.widget.VideoView video = new android.widget.VideoView(this);
+                android.widget.MediaController controls = new android.widget.MediaController(this);
+                controls.setAnchorView(video); video.setMediaController(controls);
+                android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this).setTitle(name)
+                    .setView(video).setNegativeButton("Закрыть", null).create();
+                dialog.setOnDismissListener(d -> { controls.hide(); video.stopPlayback(); });
+                video.setOnErrorListener((mp, what, extra) -> {
+                    android.widget.Toast.makeText(this, "Формат видео не поддерживается", android.widget.Toast.LENGTH_LONG).show();
+                    return true;
+                });
+                dialog.show();
+                video.setMinimumHeight((int)(220 * getResources().getDisplayMetrics().density));
+                video.setVideoPath(path); video.start();
+            } else {
+                android.media.MediaPlayer player = new android.media.MediaPlayer();
+                android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+                box.setOrientation(android.widget.LinearLayout.VERTICAL);
+                android.widget.SeekBar seek = new android.widget.SeekBar(this);
+                android.widget.Button toggle = new android.widget.Button(this);
+                toggle.setText("Пауза"); box.addView(seek); box.addView(toggle);
+                android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this).setTitle(name)
+                    .setView(box).setNegativeButton("Закрыть", null).create();
+                android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+                final boolean[] ready = {false};
+                Runnable tick = new Runnable() { public void run() {
+                    if (!ready[0] || !dialog.isShowing()) return;
+                    try { seek.setProgress(player.getCurrentPosition()); handler.postDelayed(this, 250); }
+                    catch (Exception ignored) {}
+                }};
+                dialog.setOnDismissListener(d -> { ready[0] = false; handler.removeCallbacksAndMessages(null); player.release(); });
+                player.setOnPreparedListener(mp -> {
+                    if (!dialog.isShowing()) return;
+                    ready[0] = true; seek.setMax(mp.getDuration()); mp.start(); handler.post(tick);
+                });
+                player.setOnCompletionListener(mp -> toggle.setText("Воспроизвести"));
+                player.setOnErrorListener((mp, what, extra) -> {
+                    android.widget.Toast.makeText(this, "Формат аудио не поддерживается", android.widget.Toast.LENGTH_LONG).show();
+                    dialog.dismiss(); return true;
+                });
+                toggle.setOnClickListener(v -> {
+                    if (!ready[0]) return;
+                    if (player.isPlaying()) { player.pause(); toggle.setText("Воспроизвести"); }
+                    else { player.start(); toggle.setText("Пауза"); }
+                });
+                seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+                    public void onProgressChanged(android.widget.SeekBar b, int p, boolean user) { if (user && ready[0]) player.seekTo(p); }
+                    public void onStartTrackingTouch(android.widget.SeekBar b) {}
+                    public void onStopTrackingTouch(android.widget.SeekBar b) {}
+                });
+                try { dialog.show(); player.setDataSource(path); player.prepareAsync(); }
+                catch (Exception e) { dialog.dismiss(); android.widget.Toast.makeText(this, e.toString(), android.widget.Toast.LENGTH_LONG).show(); }
+            }
+        });
+    }
     public void easyBackground(String enabled) {
         runOnUiThread(() -> {
             Intent service = new Intent(this, EasyService.class);

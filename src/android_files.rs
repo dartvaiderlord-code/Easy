@@ -36,3 +36,12 @@ pub fn export(app: &AndroidApp, name: &str, path: &std::path::Path) -> Result<Pe
 pub fn background(app: &AndroidApp, enabled: bool) -> Result<(), String> {
     call(app, "easyBackground", &[if enabled { "1" } else { "0" }])
 }
+
+pub fn voice(app: &AndroidApp, peer: String) -> Result<Pending, String> {
+    let token = uuid::Uuid::new_v4().to_string();
+    call(app, "easyVoice", &[&token])?;
+    Ok(Pending { token, operation: Operation::Pick(peer), started: std::time::Instant::now() })
+}
+pub fn play(app: &AndroidApp, name: &str, path: &std::path::Path, video: bool) -> Result<(), String> {
+    call(app, "easyPlay", &[path.to_str().ok_or("Invalid path")?, name, if video { "video" } else { "audio" }])
+}

@@ -7,7 +7,7 @@ a = lambda s: "{%s}%s" % (ns, s)
 tree = ET.parse(sys.argv[1])
 root = tree.getroot()
 app = root.find("application")
-for permission in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "POST_NOTIFICATIONS", "WAKE_LOCK"]:
+for permission in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "POST_NOTIFICATIONS", "WAKE_LOCK", "RECORD_AUDIO"]:
     name = "android.permission." + permission
     if not any(x.get(a("name")) == name for x in root.findall("uses-permission")):
         root.insert(0, ET.Element("uses-permission", {a("name"): name}))

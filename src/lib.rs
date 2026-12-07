@@ -1,5 +1,9 @@
 mod net;
 mod storage;
+mod media;
+#[cfg(target_os = "windows")]
+mod windows_media;
+use media::Kind;
 #[cfg(target_os = "windows")]
 mod windows_tray;
 #[cfg(target_os = "android")]
@@ -20,6 +24,12 @@ struct Easy {
     preview: Option<(String, egui::TextureHandle)>,
     auto_accept: bool, tray_enabled: bool, autostart: bool, background: bool,
     chat_search: String, show_files: bool, inbox_check: Instant,
+    gallery: bool, gallery_search: String, gallery_kind: Option<Kind>, gallery_page: usize,
+    thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    #[cfg(target_os = "windows")]
+    recorder: Option<windows_media::Recorder>,
+    #[cfg(target_os = "windows")]
+    player: Option<windows_media::Player>,
     inflight: HashMap<String, String>, retry: HashMap<String, Instant>,
     #[cfg(target_os = "windows")]
     tray: Option<windows_tray::Tray>,
@@ -56,6 +66,11 @@ impl Easy {
             status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, saved, preview: None,
             chat_search: String::new(), show_files: false, inbox_check: Instant::now() - Duration::from_secs(2),
             inflight: HashMap::new(), retry: HashMap::new(),
+            gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(),
+            #[cfg(target_os = "windows")]
+            recorder: None,
+            #[cfg(target_os = "windows")]
+            player: None,
             #[cfg(target_os = "windows")]
             tray,
             #[cfg(target_os = "windows")]
@@ -220,18 +235,124 @@ impl Easy {
     }
     fn preview_image(&mut self, ctx: &egui::Context, name: String, path: PathBuf) {
         let result = (|| -> Result<egui::TextureHandle, Box<dyn std::error::Error>> {
-            if std::fs::metadata(&path)?.len() > 32 * 1024 * 1024 { return Err("Изображение слишком большое для предпросмотра".into()); }
-            let mut reader = image::ImageReader::open(&path)?.with_guessed_format()?;
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(8192);
-            limits.max_image_height = Some(8192);
-            limits.max_alloc = Some(96 * 1024 * 1024);
-            reader.limits(limits);
-            let img = reader.decode()?.thumbnail(1600, 1600).to_rgba8();
+            let img = media::image(&path, 1600)?;
             let size = [img.width() as usize, img.height() as usize];
             Ok(ctx.load_texture("attachment-preview", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR))
         })();
         match result { Ok(t) => self.preview = Some((name, t)), Err(e) => self.status = format!("Предпросмотр: {e}") }
+    }
+    fn play_media(&mut self, name: String, path: PathBuf) {
+        if !path.is_file() { self.status = "Файл не найден".into(); return; }
+        let kind = Kind::from_name(&name);
+        #[cfg(target_os = "android")]
+        if let Some(app) = &self.android_app {
+            if let Err(e) = android_files::play(app, &name, &path, kind == Kind::Video) { self.status = e; }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if kind == Kind::Audio {
+                self.player = None;
+                match windows_media::Player::start(&path, name) {
+                    Ok(p) => self.player = Some(p),
+                    Err(e) => { self.status = format!("Встроенный плеер: {e}"); }
+                }
+            } else if let Err(e) = open_media(&path) { self.status = e.to_string(); }
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        if let Err(e) = open_media(&path) { self.status = e.to_string(); }
+    }
+    fn voice(&mut self, peer: String) {
+        #[cfg(target_os = "android")]
+        {
+            if self.pending_file.is_some() { self.status = "Дождитесь завершения операции".into(); return; }
+            if let Some(app) = &self.android_app {
+                match android_files::voice(app, peer) {
+                    Ok(p) => self.pending_file = Some(p),
+                    Err(e) => self.status = e,
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if self.recorder.is_some() { return; }
+            match windows_media::Recorder::start(&self.data.join("voice"), peer) {
+                Ok(r) => self.recorder = Some(r),
+                Err(e) => self.status = e,
+            }
+        }
+    }
+    fn gallery_ui(&mut self, ctx: &egui::Context, safe: egui::Rect) {
+        if !self.gallery { return; }
+        let mut open = true;
+        let mut action: Option<(String, PathBuf, u8)> = None;
+        egui::Window::new("Галерея файлов").open(&mut open).constrain_to(safe).default_width((safe.width() - 32.0).clamp(240.0, 680.0)).show(ctx, |ui| {
+            ui.label("Все вложения из вашей переписки");
+            if ui.text_edit_singleline(&mut self.gallery_search).changed() { self.gallery_page = 0; }
+            ui.horizontal_wrapped(|ui| {
+                for (kind, label) in [(None,"Все"),(Some(Kind::Photo),"Фото"),(Some(Kind::Video),"Видео"),(Some(Kind::Audio),"Аудио"),(Some(Kind::File),"Файлы")] {
+                    if ui.selectable_label(self.gallery_kind == kind, label).clicked() { self.gallery_kind = kind; self.gallery_page = 0; }
+                }
+            });
+            let query = self.gallery_search.trim().to_lowercase();
+            let mut rows: Vec<_> = self.chats.values().flat_map(|c| c.messages.iter().filter_map(|m| {
+                if let Content::File { name, path, len } = &m.content {
+                    let kind = Kind::from_name(name);
+                    if self.gallery_kind.map_or(true, |v| v == kind) && (query.is_empty() || name.to_lowercase().contains(&query) || c.peer.who.name.to_lowercase().contains(&query)) {
+                        return Some((m.time, c.peer.who.name.clone(), name.clone(), path.clone(), *len, kind, m.mine));
+                    }
+                }
+                None
+            })).collect();
+            rows.sort_by(|a,b| b.0.cmp(&a.0));
+            let pages = rows.len().div_ceil(12).max(1);
+            self.gallery_page = self.gallery_page.min(pages - 1);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(self.gallery_page > 0, egui::Button::new("‹")).clicked() { self.gallery_page -= 1; }
+                ui.label(format!("{} файлов · {} / {}", rows.len(), self.gallery_page+1, pages));
+                if ui.add_enabled(self.gallery_page+1 < pages, egui::Button::new("›")).clicked() { self.gallery_page += 1; }
+            });
+            let start = self.gallery_page * 12;
+            let visible = &rows[start.min(rows.len())..(start+12).min(rows.len())];
+            self.thumbs.retain(|p,_| visible.iter().any(|r| &r.3 == p));
+            egui::ScrollArea::vertical().max_height((safe.height()-180.0).max(100.0)).show(ui, |ui| {
+                for (_,peer,name,path,len,kind,mine) in visible {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            if *kind == Kind::Photo {
+                                let texture = self.thumbs.entry(path.clone()).or_insert_with(|| media::image(path, 96).ok().map(|img| {
+                                    ctx.load_texture(format!("thumb-{}",path.display()), egui::ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw()),egui::TextureOptions::LINEAR)
+                                }));
+                                if let Some(t) = texture { ui.image((t.id(), t.size_vec2())); }
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(name).strong());
+                                ui.label(RichText::new(format!("{} · {:.2} МБ · {} · {}",kind.label(),*len as f64/1e6,peer,if *mine {"Отправлено"} else {"Получено"})).weak().small());
+                                ui.horizontal_wrapped(|ui| {
+                                    if *kind == Kind::Photo && ui.button("Смотреть").clicked() { action = Some((name.clone(), path.clone(), 0)); }
+                                    if matches!(kind, Kind::Audio | Kind::Video) && ui.button("▶").clicked() { action = Some((name.clone(), path.clone(), 1)); }
+                                    if ui.button(if cfg!(target_os = "android") {"Сохранить как…"} else {"Папка"}).clicked() { action = Some((name.clone(), path.clone(), 2)); }
+                                });
+                            });
+                        });
+                    });
+                }
+                if rows.is_empty() { ui.label("Нет вложений"); }
+            });
+        });
+        self.gallery = open;
+        if !open { self.thumbs.clear(); }
+        if let Some((name,path,what)) = action {
+            match what {
+                0 => self.preview_image(ctx, name, path),
+                1 => self.play_media(name,path),
+                _ => {
+                    #[cfg(target_os = "android")]
+                    self.export_android(&name,&path);
+                    #[cfg(not(target_os = "android"))]
+                    if let Some(folder) = path.parent() { if let Err(e) = open_folder(folder) { self.status = e.to_string(); } }
+                }
+            }
+        }
     }
     #[cfg(target_os = "windows")]
     fn poll_tray(&mut self, ctx: &egui::Context) {
@@ -314,6 +435,7 @@ impl Easy {
         let filter = self.chat_search.trim().to_lowercase();
         let room = (ui.available_height() - 115.0).max(40.0);
         let mut preview_request = None;
+        let mut play_request = None;
         #[cfg(target_os = "android")]
         let mut export_request = None;
         #[cfg(not(target_os = "android"))]
@@ -343,8 +465,10 @@ impl Easy {
                                     ui.vertical(|ui| {
                                         ui.label(RichText::new(name).strong());
                                         ui.label(RichText::new(format!("{:.2} МБ", *len as f64 / 1e6)).weak().small());
-                                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-                                        if matches!(ext.as_str(), "png" | "jpg" | "jpeg") && ui.button("Посмотреть фото").clicked() { preview_request = Some((name.clone(), path.clone())); }
+                                        let kind = Kind::from_name(name);
+                                        ui.label(RichText::new(kind.label()).weak().small());
+                                        if kind == Kind::Photo && ui.button("Посмотреть фото").clicked() { preview_request = Some((name.clone(), path.clone())); }
+                                        if matches!(kind, Kind::Audio | Kind::Video) && ui.button("▶ Воспроизвести").clicked() { play_request = Some((name.clone(), path.clone())); }
                                         #[cfg(not(target_os = "android"))]
                                         if ui.button("Показать в папке").clicked() { folder_request = path.parent().map(|p| p.to_path_buf()); }
                                         #[cfg(target_os = "android")]
@@ -359,6 +483,7 @@ impl Easy {
             }
         });
         if let Some((name, path)) = preview_request { self.preview_image(ui.ctx(), name, path); }
+        if let Some((name, path)) = play_request { self.play_media(name,path); }
         #[cfg(target_os = "android")]
         if let Some((name, path)) = export_request { self.export_android(&name, &path); }
         #[cfg(not(target_os = "android"))]
@@ -380,7 +505,9 @@ impl Easy {
                 #[cfg(target_os = "android")]
                 { self.pick_android(id.clone()); }
             }
-            let width = (ui.available_width() - 88.0).max(40.0);
+            #[cfg(any(target_os = "android",target_os = "windows"))]
+            if ui.add_enabled(connected, egui::Button::new("🎙").min_size(egui::vec2(34.0,40.0))).on_hover_text("Голосовое сообщение").clicked() { self.voice(id.clone()); }
+            let width = (ui.available_width() - 55.0).max(30.0);
             let input = ui.add_sized([width, 40.0], egui::TextEdit::singleline(&mut self.draft).hint_text("Сообщение"));
             let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("➤").clicked() || enter) && !self.draft.trim().is_empty() {
@@ -452,7 +579,8 @@ impl eframe::App for Easy {
                 ui.painter().circle_filled(r.center(), 11.0, avatar_color(self.avatar));
                 ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initials(&self.name_edit), egui::FontId::proportional(11.0), Color32::WHITE);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Настройки").clicked() { self.settings = !self.settings; }
+                    if ui.button("⚙").on_hover_text("Настройки").clicked() { self.settings = !self.settings; }
+                    if ui.button("Файлы").clicked() { self.gallery = !self.gallery; }
                 });
             });
         });
@@ -465,6 +593,37 @@ impl eframe::App for Easy {
         egui::CentralPanel::default().show(ctx, |ui| {
             if narrow && self.selected.is_none() { self.list(ui); } else { self.conversation(ui, narrow); }
         });
+        self.gallery_ui(ctx, safe);
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(r) = &self.recorder {
+                let elapsed = r.started.elapsed().as_secs();
+                let mut action = if elapsed >= 300 { 1 } else { 0 };
+                egui::Window::new("Голосовое сообщение").constrain_to(safe).collapsible(false).show(ctx, |ui| {
+                    ui.label(format!("Запись · {}:{:02}", elapsed/60, elapsed%60));
+                    ui.horizontal(|ui| {
+                        if ui.button("Отправить").clicked() { action = 1; }
+                        if ui.button("Отмена").clicked() { action = 2; }
+                    });
+                });
+                if action != 0 {
+                    if let Some(r) = self.recorder.take() {
+                        if action == 1 { match r.finish() { Ok((id,path)) => self.send_files(&id,vec![path]), Err(e) => self.status = e } }
+                    }
+                }
+            }
+            if let Some(p) = &mut self.player {
+                let mut open = true;
+                egui::Window::new("Аудиоплеер").constrain_to(safe).open(&mut open).show(ctx, |ui| {
+                    ui.label(&p.name);
+                    ui.horizontal(|ui| {
+                        if ui.button(if p.paused {"▶"} else {"Пауза"}).clicked() { if let Err(e) = p.toggle() { self.status = e; } }
+                        if ui.button("С начала").clicked() { if let Err(e) = p.restart() { self.status = e; } }
+                    });
+                });
+                if !open { self.player = None; }
+            }
+        }
         if self.settings {
             let mut open = true;
             egui::Window::new("Настройки").constrain_to(safe).open(&mut open).collapsible(false).show(ctx, |ui| {
@@ -557,6 +716,15 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
     v.selection.bg_fill = if dark { Color32::from_rgb(78, 70, 32) } else { Color32::from_rgb(255, 238, 154) };
     v.selection.stroke.color = accent(dark);
     ctx.set_visuals(v);
+}
+#[cfg(not(target_os = "android"))]
+fn open_media(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    { std::process::Command::new("explorer.exe").arg(path).spawn().map(|_| ()) }
+    #[cfg(target_os = "macos")]
+    { std::process::Command::new("open").arg(path).spawn().map(|_| ()) }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    { std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ()) }
 }
 #[cfg(not(target_os = "android"))]
 fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
