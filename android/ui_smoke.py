@@ -53,7 +53,6 @@ with open("android-picker.png","wb") as out:subprocess.run(["adb","exec-out","sc
 adb("shell","input","keyevent","4")
 find(lambda n:n.get("class")=="android.widget.EditText" and "EasyCI" in n.get("text",""))
 
-adb("shell","input","keyevent","4")
 tap(find(lambda n:n.get("content-desc")=="Файлы чата"))
 find(lambda n:n.get("content-desc")=="Список" or n.get("content-desc")=="Плитка")
 tap(find(lambda n:n.get("content-desc")=="Список" or n.get("content-desc")=="Плитка"))

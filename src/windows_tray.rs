@@ -1,7 +1,7 @@
 use eframe::egui;
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent, MouseButton, MouseButtonState, menu::{Menu, MenuItem, MenuEvent}};
 pub enum Action { Open, Quit }
-pub struct Tray { _icon: TrayIcon, open: MenuItem, quit: MenuItem }
+pub struct Tray { _icon: TrayIcon, open: MenuItem, quit: MenuItem, notifications:std::sync::mpsc::SyncSender<(String,String)> }
 impl Tray {
     pub fn new(ctx: &egui::Context) -> Result<Self, Box<dyn std::error::Error>> {
         let menu = Menu::new();
@@ -22,8 +22,17 @@ impl Tray {
         // Poll the standard event channels in the regular repaint loop.
         // The tray also remains visible while the main window is open.
         let _ = ctx;
-        Ok(Self { _icon: icon, open, quit })
+        let (notifications,rx)=std::sync::mpsc::sync_channel::<(String,String)>(32);
+        std::thread::spawn(move||{
+            let mut registered=false;
+            while let Ok((sender,body))=rx.recv(){
+                if !registered{registered=register_notifications().is_ok();}
+                if registered{if let Err(e)=winrt_notification::Toast::new("Easy.Local").title(&sender).text1(&body).show(){eprintln!("Дружок notifications: {e}");}}
+            }
+        });
+        Ok(Self { _icon: icon, open, quit, notifications })
     }
+    pub fn notify(&self,sender:&str,body:&str){let _=self.notifications.try_send((sender.to_owned(),body.to_owned()));}
     pub fn poll(&self) -> Option<Action> {
         let mut action = None;
         while let Ok(e) = MenuEvent::receiver().try_recv() {
@@ -47,4 +56,18 @@ pub fn autostart(enabled: bool) -> std::io::Result<()> {
     } else { command.args(["delete", key, "/v", "Easy", "/f"]); }
     let result = command.output()?;
     if result.status.success() { Ok(()) } else { Err(std::io::Error::other(String::from_utf8_lossy(&result.stderr).into_owned())) }
+}
+
+fn register_notifications()->std::io::Result<()>{
+    use std::os::windows::process::CommandExt;
+    let key=r"HKCU\Software\Classes\AppUserModelId\Easy.Local";
+    let icon_dir=std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Easy");
+    std::fs::create_dir_all(&icon_dir)?;
+    let icon=icon_dir.join("notification-icon.png");
+    if let Some(image)=crate::brand::image(){image.save(&icon).map_err(std::io::Error::other)?;}
+    for (name,value) in [("DisplayName","Дружок".to_owned()),("IconUri",icon.to_string_lossy().into_owned())]{
+        let result=std::process::Command::new("reg.exe").args(["add",key,"/v",name,"/t","REG_SZ","/d",&value,"/f"]).creation_flags(0x08000000).output()?;
+        if !result.status.success(){return Err(std::io::Error::other(String::from_utf8_lossy(&result.stderr).into_owned()));}
+    }
+    Ok(())
 }

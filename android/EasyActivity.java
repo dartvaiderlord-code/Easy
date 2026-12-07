@@ -59,6 +59,11 @@ public final class EasyActivity extends Activity {
     private final java.util.HashMap<String,android.graphics.Bitmap> stagedThumbs=new java.util.HashMap<>();
     private final java.util.HashSet<String> loadingThumbs=new java.util.HashSet<>();
     private int importing=0;
+    private String notificationPeer="";
+    private static final long LARGE_IMPORT=16L*1024*1024;
+    private boolean pickerPreparing=false;
+    private String preparationName="";private int preparationPercent=-1;
+    private ProgressBar preparationBar;
     private long editorGeneration=0;
     private final java.util.HashMap<String,String> drafts=new java.util.HashMap<>();
     private String search="";
@@ -69,8 +74,17 @@ public final class EasyActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         getWindow().getDecorView().setSystemUiVisibility(0);
         buildScreen();
+        EasyService.channels(this);notificationIntent(getIntent());
+        if(EasyService.enabled(this)&&!getSharedPreferences("native-ui",MODE_PRIVATE).getBoolean("notification_asked",false))requestNotificationPermission();
         new Thread(()->nativeRun(getFilesDir().getAbsolutePath()),"Easy-Rust-engine").start();
     }
+    private void requestNotificationPermission(){
+        if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){getSharedPreferences("native-ui",MODE_PRIVATE).edit().putBoolean("notification_asked",true).apply();requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},6003);}
+    }
+    private void notificationIntent(Intent intent){if(intent!=null){String peer=intent.getStringExtra("open_peer");if(peer!=null&&!peer.isEmpty()){notificationPeer=peer;intent.removeExtra("open_peer");}}}
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);notificationIntent(intent);openNotificationPeer();}
+    private void openNotificationPeer(){if(notificationPeer.isEmpty())return;JSONArray devices=state.optJSONArray("devices");if(devices!=null)for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null&&notificationPeer.equals(d.optString("id"))){String peer=notificationPeer;notificationPeer="";localSettings=false;EasyService.clearPeer(this,peer);action("open","peer",peer);return;}}}
+    public void easyNotifyIncoming(String key,String peer,String sender,String body){runOnUiThread(()->EasyService.notifyIncoming(this,key,peer,sender,body,visible&&"chat".equals(screen)&&peer.equals(composerKey)));}
     @Override protected void onStart(){super.onStart();visible=true;applySystemTheme();}
     @Override protected void onStop(){visible=false;super.onStop();}
     @Override protected void onDestroy(){
@@ -105,7 +119,7 @@ public final class EasyActivity extends Activity {
                 boolean changed=!composerKey.equals(selected)||dark!=composerDark||!state.optString("gallery_peer").equals(next.optString("gallery_peer"))||state.optInt("icon",-1)!=next.optInt("icon",-1);
                 if(!composerKey.equals(selected)||state.optBoolean("gallery")!=next.optBoolean("gallery"))clearPicks();
                 if(!composerKey.equals(selected)){
-                    rememberDraft();composer=null;discardStaged();editorGeneration++;composerKey=selected;search="";
+                    rememberDraft();composer=null;discardStaged();editorGeneration++;composerKey=selected;search="";pickerPreparing=false;preparationName="";
                 }
                 if(composerDark!=dark)getSharedPreferences("native-ui",MODE_PRIVATE).edit().putBoolean("dark",dark).apply();
                 composerDark=dark;state=next;
@@ -121,6 +135,8 @@ public final class EasyActivity extends Activity {
                     lastOffer=offer.toString();dialog().setTitle("Входящий файл").setMessage(offer.optString("peer")+" · "+offer.optString("name"))
                         .setPositiveButton("Принять",(d,w)->action("offer","value",true)).setNegativeButton("Отклонить",(d,w)->action("offer","value",false)).setOnCancelListener(d->action("offer","value",false)).show();
                 }else if(offer==null)lastOffer="";
+                if("chat".equals(screen)&&!composerKey.isEmpty())EasyService.clearPeer(this,composerKey);
+                openNotificationPeer();
             }catch(Exception e){android.util.Log.e("Easy","Native state",e);}
         });
     }
@@ -288,7 +304,7 @@ public final class EasyActivity extends Activity {
     }
     private void buildScreen(){
         applySystemTheme();rememberDraft();
-        composer=null;attachmentStrip=null;attachmentScroll=null;attachmentCount=null;title=null;subtitle=null;list=null;rows=null;pickHeader=null;
+        composer=null;attachmentStrip=null;attachmentScroll=null;attachmentCount=null;preparationBar=null;title=null;subtitle=null;list=null;rows=null;pickHeader=null;
         screen=localSettings?"settings":state.optBoolean("gallery")?"gallery":composerKey.isEmpty()?"home":"chat";
         root=column();root.setBackgroundColor(bg());root.setFocusableInTouchMode(true);
         setContentView(root);root.requestFocus();
@@ -344,6 +360,8 @@ public final class EasyActivity extends Activity {
         content.addView(heading("Устройство"));EditText name=new EditText(this);name.setSingleLine(true);name.setTextColor(fg());name.setText(state.optString("device_name"));content.addView(name);
         Button save=new Button(this);save.setText("Сохранить имя");save.setOnClickListener(v->action("settings","name",name.getText().toString()));content.addView(save);
         content.addView(heading("Сообщения и файлы"));
+        Switch notifications=new Switch(this);notifications.setText("Уведомления о сообщениях и файлах");notifications.setTextColor(fg());notifications.setChecked(EasyService.enabled(this));content.addView(notifications);
+        notifications.setOnCheckedChangeListener((v,on)->{getSharedPreferences("native-ui",MODE_PRIVATE).edit().putBoolean("notifications",on).apply();if(on)requestNotificationPermission();else{android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(nm!=null){JSONArray devices=state.optJSONArray("devices");if(devices!=null)for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null)EasyService.clearPeer(this,d.optString("id"));}}}});
         Switch background=new Switch(this);background.setText("Фоновый приём");background.setTextColor(fg());background.setChecked(state.optBoolean("background"));content.addView(background);background.setOnCheckedChangeListener((v,on)->action("settings","background",on));
         Switch accept=new Switch(this);accept.setText("Автоматически принимать файлы");accept.setTextColor(fg());accept.setChecked(state.optBoolean("auto_accept"));content.addView(accept);accept.setOnCheckedChangeListener((v,on)->action("settings","auto_accept",on));
         content.addView(label("Автоприём разрешает отправку файлов другим устройствам в локальной сети.",13,muted()));
@@ -356,7 +374,7 @@ public final class EasyActivity extends Activity {
     private void buildComposer(){
         LinearLayout box=column();box.setBackgroundColor(bg());root.addView(box,new LinearLayout.LayoutParams(-1,-2));
         attachmentScroll=new HorizontalScrollView(this);attachmentScroll.setHorizontalScrollBarEnabled(false);attachmentStrip=horizontal();attachmentStrip.setPadding(dp(6),dp(6),0,0);attachmentScroll.addView(attachmentStrip,new android.widget.FrameLayout.LayoutParams(-2,-1));box.addView(attachmentScroll,new LinearLayout.LayoutParams(-1,dp(94)));
-        attachmentCount=label("",11,muted());box.addView(attachmentCount);
+        attachmentCount=label("",12,muted());attachmentCount.setPadding(dp(12),dp(4),dp(12),0);box.addView(attachmentCount);preparationBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);preparationBar.setMax(100);preparationBar.setProgressTintList(ColorStateList.valueOf(accent()));LinearLayout.LayoutParams progressParams=new LinearLayout.LayoutParams(-1,dp(5));progressParams.setMargins(dp(12),dp(3),dp(12),dp(4));box.addView(preparationBar,progressParams);updatePreparation();
         LinearLayout input=horizontal();input.setGravity(Gravity.BOTTOM);input.setPadding(dp(3),dp(3),dp(3),dp(5));box.addView(input,new LinearLayout.LayoutParams(-1,-2));
         addIcon(input,"plus","Прикрепить файл",()->{rememberDraft();closeComposer();action("pick","peer",composerKey);});
         composer=new ImageEditText();composer.setTextSize(17);composer.setTextColor(fg());composer.setHintTextColor(muted());composer.setHint("Сообщение");composer.setBackground(rounded(surface(),22));composer.setPadding(dp(13),dp(10),dp(13),dp(10));composer.setMinHeight(dp(44));composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);composer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});composer.setText(drafts.getOrDefault(composerKey,""));composer.setSelection(composer.length());
@@ -376,14 +394,14 @@ public final class EasyActivity extends Activity {
         LinearLayout box=column();root.addView(box,new LinearLayout.LayoutParams(-1,-2));
         if(!filePeer().isEmpty()){
             attachmentScroll=new HorizontalScrollView(this);attachmentScroll.setHorizontalScrollBarEnabled(false);attachmentStrip=horizontal();attachmentStrip.setPadding(dp(6),dp(6),0,0);attachmentScroll.addView(attachmentStrip,new android.widget.FrameLayout.LayoutParams(-2,-1));box.addView(attachmentScroll,new LinearLayout.LayoutParams(-1,dp(94)));
-            attachmentCount=label("",11,muted());box.addView(attachmentCount);
+            attachmentCount=label("",12,muted());attachmentCount.setPadding(dp(12),dp(4),dp(12),0);box.addView(attachmentCount);preparationBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);preparationBar.setMax(100);preparationBar.setProgressTintList(ColorStateList.valueOf(accent()));LinearLayout.LayoutParams progressParams=new LinearLayout.LayoutParams(-1,dp(5));progressParams.setMargins(dp(12),dp(3),dp(12),dp(4));box.addView(preparationBar,progressParams);updatePreparation();
         }
         LinearLayout buttons=horizontal();buttons.setPadding(dp(9),dp(4),dp(9),dp(7));box.addView(buttons);
         TextView add=label("+  Добавить файлы",16,fg());add.setGravity(Gravity.CENTER);add.setBackground(rounded(surface(),18));buttons.addView(add,new LinearLayout.LayoutParams(0,dp(46),1));add.setOnClickListener(v->{if(filePeer().isEmpty())chooseFilePeer();else action("pick","peer",composerKey);});
-        if(!filePeer().isEmpty()){addIcon(buttons,"send","Отправить файлы",()->{if(importing>0||stagedImages.isEmpty())return;action("send","peer",composerKey,"text","","paths",new JSONArray(stagedImages));stagedImages.clear();stagedThumbs.clear();updateAttachmentCount();});updateAttachmentCount();}
+        if(!filePeer().isEmpty()){addIcon(buttons,"send","Отправить файлы",()->{if(importing>0||pickerPreparing){toast("Подготовка вложений…");return;}if(stagedImages.isEmpty())return;action("send","peer",composerKey,"text","","paths",new JSONArray(stagedImages));stagedImages.clear();stagedThumbs.clear();updateAttachmentCount();});updateAttachmentCount();}
     }
     private void submit(){
-        if(composer==null||importing>0)return;
+        if(composer==null)return;if(importing>0||pickerPreparing){toast("Подготовка вложений…");return;}
         String text=composer.getText().toString();
         if(text.trim().isEmpty()&&stagedImages.isEmpty())return;
         if(text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>32*1024){toast("Сообщение слишком длинное");return;}
@@ -568,6 +586,7 @@ public final class EasyActivity extends Activity {
     }
     public void easyStageFiles(String key,String json){
         runOnUiThread(()->{
+            finishPreparation();
             try{
                 JSONArray list=new JSONArray(json);
                 for(int i=0;i<list.length();i++){
@@ -600,11 +619,30 @@ public final class EasyActivity extends Activity {
             });
         },"Easy-draft-thumb").start();
     }
+    private void updatePreparation(){
+        if(attachmentCount==null||preparationBar==null)return;
+        boolean show=pickerPreparing&&!preparationName.isEmpty();attachmentCount.setVisibility(show?View.VISIBLE:View.GONE);preparationBar.setVisibility(show?View.VISIBLE:View.GONE);
+        if(show){attachmentCount.setText("Подготовка: "+preparationName+(preparationPercent<0?"":" · "+preparationPercent+"%"));preparationBar.setIndeterminate(preparationPercent<0);if(preparationPercent>=0)preparationBar.setProgress(preparationPercent);}
+    }
+    private void reportPreparation(String request,String name,int progress){runOnUiThread(()->{if(!destroyed&&pickerPreparing&&request.equals(token)){preparationName=name;preparationPercent=progress;updatePreparation();}});}
+    private void finishPreparation(){pickerPreparing=false;preparationName="";preparationPercent=-1;updatePreparation();}
+    private long documentSize(Uri uri){try(Cursor cursor=getContentResolver().query(uri,new String[]{OpenableColumns.SIZE},null,null,null)){if(cursor!=null&&cursor.moveToFirst()&&!cursor.isNull(0))return cursor.getLong(0);}catch(Exception ignored){}return -1;}
+    private void copyForPicker(String request,Uri uri,String name,InputStream in,OutputStream out)throws IOException{
+        if(in==null||out==null)throw new IOException("Unable to open document");
+        long expected=documentSize(uri),total=0,last=0;boolean gif=name.toLowerCase(java.util.Locale.ROOT).endsWith(".gif")||"image/gif".equalsIgnoreCase(getContentResolver().getType(uri));
+        boolean large=!gif&&expected>=LARGE_IMPORT;
+        reportPreparation(request,large?name:"",large?0:-1);
+        byte[] buffer=new byte[256*1024];
+        for(int n;(n=in.read(buffer))!=-1;){total+=n;if(total>MAX)throw new IOException("File exceeds 64 GiB");out.write(buffer,0,n);
+            if(!gif&&total>=LARGE_IMPORT)large=true;
+            long now=android.os.SystemClock.elapsedRealtime();if(large&&now-last>=100){last=now;reportPreparation(request,name,expected>0?(int)Math.min(99,total*100/expected):-1);}
+        }
+        out.flush();if(large)reportPreparation(request,name,100);
+    }
     private void updateAttachmentCount(){
         if(attachmentCount==null||attachmentStrip==null||attachmentScroll==null)return;
         int n=stagedImages.size();
-        attachmentCount.setText(importing>0?"Загрузка…":"");
-        attachmentCount.setVisibility(importing>0?android.view.View.VISIBLE:android.view.View.GONE);
+        updatePreparation();
         attachmentStrip.removeAllViews();
         for(String path:new ArrayList<>(stagedImages)){
             android.widget.FrameLayout tile=new android.widget.FrameLayout(this);
@@ -892,9 +930,6 @@ public final class EasyActivity extends Activity {
             Intent service = new Intent(this, EasyService.class);
             if (!"1".equals(enabled)) { stopService(service); return; }
             try {
-                if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 6003);
-                }
                 if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(service); else startService(service);
             } catch (Exception e) { android.util.Log.e("Easy", "Background start failed", e); }
         });
@@ -903,7 +938,7 @@ public final class EasyActivity extends Activity {
     public void easyPick(String request) {
         runOnUiThread(() -> {
             closeComposer();
-            if (busy) { finishResult(request, null, "Another file operation is active"); return; }
+            if (busy||pickerPreparing) { finishResult(request, null, "Another file operation is active"); return; }
             token = request; busy = true;
             try {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -943,6 +978,7 @@ public final class EasyActivity extends Activity {
                 Uri u = clips.getItemAt(i).getUri(); if (u != null) uris.add(u);
             }
         } else if (data.getData() != null) { uris.add(data.getData()); }
+        if(requestCode==PICK){pickerPreparing=true;preparationName="";preparationPercent=-1;updatePreparation();}
         new Thread(() -> {
             JSONArray files = new JSONArray();
             ArrayList<File> created = new ArrayList<>();
@@ -955,7 +991,7 @@ public final class EasyActivity extends Activity {
                         File dest = new File(folder, name);
                         created.add(dest);
                         try (InputStream in = getContentResolver().openInputStream(uri);
-                             OutputStream out = new FileOutputStream(dest)) { copy(in, out); }
+                             OutputStream out = new FileOutputStream(dest)) { copyForPicker(request,uri,name,in,out); }
                         files.put(dest.getAbsolutePath());
                     }
                 } else {
@@ -1003,7 +1039,7 @@ public final class EasyActivity extends Activity {
     }
     private void end(String request, JSONArray files, String error) {
         finishResult(request, files, error);
-        runOnUiThread(() -> { if (request.equals(token)) { token = null; source = null; busy = false; } });
+        runOnUiThread(() -> { if (request.equals(token)) { token = null; source = null; busy = false;if(error!=null||files==null||files.length()==0)finishPreparation(); } });
     }
     private void finishResult(String request, JSONArray files, String error) {
         try {

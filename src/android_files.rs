@@ -83,3 +83,5 @@ pub fn copy_text(app:&AndroidApp,text:&str)->Result<(),String>{call(app,"easyCop
 
 
 pub fn stage_files(app:&AndroidApp,key:&str,paths:&[PathBuf])->Result<(),String>{let json=serde_json::to_string(paths).map_err(|e|e.to_string())?;call(app,"easyStageFiles",&[key,&json])}
+
+pub fn notify_incoming(app:&AndroidApp,key:&str,peer:&str,name:&str,body:&str)->Result<(),String>{call(app,"easyNotifyIncoming",&[key,peer,name,body])}

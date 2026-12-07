@@ -58,7 +58,7 @@ struct Easy {
     status: String, data: PathBuf,
     search: String, name_edit: String, avatar: u8, saved: Settings,
     preview: Option<(String, egui::TextureHandle)>,
-    auto_accept: bool, tray_enabled: bool, autostart: bool, background: bool,
+    auto_accept: bool, tray_enabled: bool, autostart: bool, background: bool, notifications:bool,
     chat_search: String, show_files: bool, inbox_check: Instant,
     gallery: bool, gallery_peer:Option<String>, gallery_tiles:bool, gallery_from_home:bool, gallery_search: String, gallery_kind: Option<Kind>, gallery_page: usize,
     thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
@@ -144,7 +144,7 @@ impl Easy {
             #[cfg(target_os="android")]
             inline_selection:None,
             dark: saved.dark, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
-            status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, saved, preview: None,
+            status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, notifications:saved.notifications, saved, preview: None,
             chat_search: String::new(), show_files: false, inbox_check: Instant::now() - Duration::from_secs(2),
             inflight: HashMap::new(), retry: HashMap::new(),
             groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
@@ -271,7 +271,7 @@ impl Easy {
         self.status.clear();
     }
     fn save_settings(&mut self) {
-        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, avatar: self.avatar, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart, background: self.background };
+        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, avatar: self.avatar, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart, background: self.background, notifications:self.notifications };
         if settings != self.saved {
             match storage::save(&self.data.join("settings.json"), &settings) {
                 Ok(()) => self.saved = settings,
@@ -497,6 +497,9 @@ impl Easy {
             let id = item.message.id.clone();
             let duplicate = self.chats.get(&key).map(|c| c.messages.iter().any(|m| !m.mine && m.id == id)).unwrap_or(false);
             if duplicate { let _ = std::fs::remove_file(path); continue; }
+            let sender=item.peer.who.name.clone();
+            let notice=match &item.message.content{Content::Text(t)=>t.chars().take(500).collect::<String>(),Content::File{name,..}=>format!("Файл: {name}")};
+            let notice_key=path.file_name().and_then(|n|n.to_str()).unwrap_or("").to_owned();
             let c = self.chats.entry(key.clone()).or_insert_with(|| Chat { peer: item.peer, seen: None, messages: Vec::new() });
             c.messages.push(item.message);
             if self.save_history() {
@@ -504,7 +507,12 @@ impl Easy {
                 self.progress.remove(&key);
                 // Keep device list open until user selects a chat.
                 #[cfg(target_os = "windows")]
-                if !ctx.input(|i| i.focused) { ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)); }
+                if self.notifications&&(!ctx.input(|i|i.focused)||self.selected.as_ref()!=Some(&key)||self.gallery){
+                    if let Some(tray)=&self.tray{tray.notify(&sender,&notice);}
+                    if !ctx.input(|i|i.focused){ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));}
+                }
+                #[cfg(target_os="android")]
+                if let Some(app)=&self.android_app{let _=android_files::notify_incoming(app,&notice_key,&key,&sender,&notice);}
             } else {
                 if let Some(c) = self.chats.get_mut(&key) { c.messages.pop(); }
                 break;
@@ -1515,6 +1523,7 @@ impl eframe::App for Easy {
                 }
                 #[cfg(target_os = "windows")]
                 {
+                    ui.checkbox(&mut self.notifications,"Уведомления о сообщениях и файлах");
                     ui.add_enabled(self.tray.is_some(), egui::Checkbox::new(&mut self.tray_enabled, "Закрывать окно в трей"));
                     let mut desired = self.autostart;
                     if ui.checkbox(&mut desired, "Запускать вместе с Windows").changed() {
