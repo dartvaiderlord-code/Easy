@@ -133,6 +133,7 @@ pub extern "system" fn Java_org_easy_lan_EasyActivity_nativeRun(mut env:JNIEnv,a
     let mut easy=Easy::new_context(&ctx,PathBuf::from(path));
     easy.android_app=Some(app);
     if easy.background{if let Some(app)=&easy.android_app{let _=android_files::background(app,true);}}
+    if easy.net.is_some(){android_log("Easy network listener ready");}else{android_log(&format!("Easy network startup failed: {}",easy.status));}
     android_log("Easy UI initialized (native Android; Rust engine)");
     let mut last:Option<u64>=None;let mut limit=100usize;let mut file_limit=100usize;
     loop{

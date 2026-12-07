@@ -31,7 +31,10 @@ public final class EasyActivity extends Activity {
     private String recordToken;
     private File recordFile;
     static volatile boolean visible;
+    private volatile boolean activityVisible=false;
     private volatile boolean destroyed=false;
+    private static volatile EasyActivity currentActivity;
+    private static final Object ENGINE_LOCK=new Object();
     private final java.util.concurrent.ConcurrentLinkedQueue<JSONObject> commands=new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.concurrent.ExecutorService thumbnails=new java.util.concurrent.ThreadPoolExecutor(2,2,0L,java.util.concurrent.TimeUnit.MILLISECONDS,new java.util.concurrent.ArrayBlockingQueue<Runnable>(32),new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
     private final android.util.LruCache<String,android.graphics.Bitmap> imageCache=new android.util.LruCache<String,android.graphics.Bitmap>(12*1024*1024){
@@ -69,6 +72,7 @@ public final class EasyActivity extends Activity {
     private String search="";
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        currentActivity=this;
         composerDark=getSharedPreferences("native-ui",MODE_PRIVATE).getBoolean("dark",true);
         galleryTiles=getSharedPreferences("native-ui",MODE_PRIVATE).getBoolean("tiles",true);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
@@ -76,7 +80,7 @@ public final class EasyActivity extends Activity {
         buildScreen();
         EasyService.channels(this);notificationIntent(getIntent());
         if(EasyService.enabled(this)&&!getSharedPreferences("native-ui",MODE_PRIVATE).getBoolean("notification_asked",false))requestNotificationPermission();
-        new Thread(()->nativeRun(getFilesDir().getAbsolutePath()),"Easy-Rust-engine").start();
+        new Thread(()->{synchronized(ENGINE_LOCK){if(!destroyed&&currentActivity==this)nativeRun(getFilesDir().getAbsolutePath());}},"Easy-Rust-engine").start();
     }
     private void requestNotificationPermission(){
         if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){getSharedPreferences("native-ui",MODE_PRIVATE).edit().putBoolean("notification_asked",true).apply();requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},6003);}
@@ -85,12 +89,13 @@ public final class EasyActivity extends Activity {
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);notificationIntent(intent);openNotificationPeer();}
     private void openNotificationPeer(){if(notificationPeer.isEmpty())return;JSONArray devices=state.optJSONArray("devices");if(devices!=null)for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null&&notificationPeer.equals(d.optString("id"))){String peer=notificationPeer;notificationPeer="";localSettings=false;EasyService.clearPeer(this,peer);action("open","peer",peer);return;}}}
     public void easyNotifyIncoming(String key,String peer,String sender,String body){runOnUiThread(()->EasyService.notifyIncoming(this,key,peer,sender,body,visible&&"chat".equals(screen)&&peer.equals(composerKey)));}
-    @Override protected void onStart(){super.onStart();visible=true;applySystemTheme();}
-    @Override protected void onStop(){visible=false;super.onStop();}
+    @Override protected void onStart(){super.onStart();activityVisible=true;if(currentActivity==this)visible=true;applySystemTheme();}
+    @Override protected void onStop(){activityVisible=false;if(currentActivity==this)visible=false;super.onStop();}
     @Override protected void onDestroy(){
-        destroyed=true;visible=false;discardStaged();thumbnails.shutdownNow();
+        activityVisible=false;if(currentActivity==this){visible=false;currentActivity=null;stopService(new Intent(this,EasyService.class));}
+        destroyed=true;discardStaged();thumbnails.shutdownNow();
         if(recorder!=null||recordToken!=null)finishVoice(false);
-        stopService(new Intent(this,EasyService.class));super.onDestroy();
+        super.onDestroy();
     }
     @Override public void onBackPressed(){
         if(!picked.isEmpty()||textSelectionMode!=null){clearPicks();return;}
@@ -106,12 +111,12 @@ public final class EasyActivity extends Activity {
     public String easyNativeCommands(){
         try{
             JSONArray a=new JSONArray();JSONObject item;while((item=commands.poll())!=null)a.put(item);
-            return new JSONObject().put("active",visible).put("stop",destroyed).put("actions",a).toString();
+            return new JSONObject().put("active",activityVisible).put("stop",destroyed||currentActivity!=this).put("actions",a).toString();
         }catch(Exception e){return "{}";}
     }
     public void easyNativeState(String json){
         runOnUiThread(()->{
-            if(destroyed)return;
+            if(destroyed||currentActivity!=this)return;
             try{
                 JSONObject next=new JSONObject(json);
                 String selected=next.optString("selected","");if("null".equals(selected))selected="";
@@ -936,6 +941,7 @@ public final class EasyActivity extends Activity {
     }
     public void easyBackground(String enabled) {
         runOnUiThread(() -> {
+            if(destroyed||currentActivity!=this)return;
             Intent service = new Intent(this, EasyService.class);
             if (!"1".equals(enabled)) { stopService(service); return; }
             try {

@@ -18,6 +18,8 @@ for activity in app.findall("activity"):
         activity.set(a("theme"), "@android:style/Theme.Material.Light.NoActionBar")
         activity.set(a("windowSoftInputMode"), "adjustResize|stateAlwaysHidden")
         activity.set(a("hardwareAccelerated"), "true")
+        activity.set(a("launchMode"), "singleTop")
+        activity.set(a("configChanges"), "orientation|keyboardHidden|screenSize|screenLayout|uiMode|keyboard|navigation|density|locale|layoutDirection|fontScale")
 for permission in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "POST_NOTIFICATIONS", "WAKE_LOCK", "RECORD_AUDIO"]:
     name = "android.permission." + permission
     if not any(x.get(a("name")) == name for x in root.findall("uses-permission")):

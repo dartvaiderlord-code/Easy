@@ -39,8 +39,8 @@ pub enum Event {
     Progress { peer: String, done: u64, total: u64, mbps: f64 },
     Error(String),
 }
-pub struct Network { stop: Arc<AtomicBool>, pub who: Identity, shared_who: Arc<RwLock<Identity>>, auto_accept: Arc<AtomicBool>, known: Arc<RwLock<std::collections::HashMap<IpAddr,Instant>>>, tx: SyncSender<Event> }
-impl Drop for Network { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); } }
+pub struct Network { listeners:Vec<thread::JoinHandle<()>>, stop: Arc<AtomicBool>, pub who: Identity, shared_who: Arc<RwLock<Identity>>, auto_accept: Arc<AtomicBool>, known: Arc<RwLock<std::collections::HashMap<IpAddr,Instant>>>, tx: SyncSender<Event> }
+impl Drop for Network { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); for listener in self.listeners.drain(..){let _=listener.join();} } }
 fn invalid(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, s) }
 fn valid(w: &Identity) -> bool { Uuid::parse_str(&w.id).is_ok() && !w.name.is_empty() && w.name.len() <= 128 }
 fn emit(tx: &SyncSender<Event>, e: Event) { let _ = tx.try_send(e); }
@@ -183,7 +183,7 @@ impl Network {
         let shared_who = Arc::new(RwLock::new(who.clone()));
         let known=Arc::new(RwLock::new(std::collections::HashMap::<IpAddr,Instant>::new()));
         let (st, t, w, peers) = (stop.clone(), tx.clone(), shared_who.clone(), known.clone());
-        thread::spawn(move || {
+        let discovery=thread::spawn(move || {
             let own_id = w.read().unwrap().id.clone();
             let mut last: Option<Instant> = None; let mut buf = [0u8; 1024];
             while !st.load(Ordering::Relaxed) {
@@ -214,7 +214,7 @@ impl Network {
             }
         });
         let (st, t, own, accept) = (stop.clone(), tx.clone(), who.id.clone(), auto_accept.clone());
-        thread::spawn(move || {
+        let server=thread::spawn(move || {
             let active = Arc::new(AtomicUsize::new(0));
             while !st.load(Ordering::Relaxed) {
                 match tcp.accept() {
@@ -232,7 +232,7 @@ impl Network {
                 }
             }
         });
-        Ok(Self { stop, who, shared_who, auto_accept, known, tx })
+        Ok(Self { listeners:vec![discovery,server],stop, who, shared_who, auto_accept, known, tx })
     }
     pub fn remember(&self,ip:IpAddr){remember_ip(&self.known,ip);}
     pub fn set_auto_accept(&self, value: bool) { self.auto_accept.store(value, Ordering::Relaxed); }
