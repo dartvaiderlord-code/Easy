@@ -26,10 +26,12 @@ adb exec-out screencap -p > android-startup.png
 adb forward tcp:45872 tcp:45871
 python3 - <<'PY'
 import socket,struct,json,uuid
-packet=json.dumps({"magic":"easy-lan-v1","who":{"id":str(uuid.uuid4()),"name":"Easy CI"},"body":{"Text":"Smoke test"}}).encode()
-with socket.create_connection(("127.0.0.1",45872),timeout=10) as s:
-    s.sendall(struct.pack(">I",len(packet))+packet)
-    assert s.recv(1)==b"\x01"
+who={"id":str(uuid.uuid4()),"name":"Easy CI"}
+for text in ["Smoke test","A longer message must wrap inside its bubble without losing any of the words."]:
+    packet=json.dumps({"magic":"easy-lan-v1","who":who,"body":{"Text":text}}).encode()
+    with socket.create_connection(("127.0.0.1",45872),timeout=10) as s:
+        s.sendall(struct.pack(">I",len(packet))+packet)
+        assert s.recv(1)==b"\x01"
 PY
 sleep 3
 python3 android/ui_smoke.py

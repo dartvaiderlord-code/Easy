@@ -30,7 +30,7 @@ fn snapshot(e:&Easy,limit:usize,file_limit:usize,active:bool)->Value{
     }).collect();
     let (messages,older,name,connected)=if let Some((id,c))=e.selected.as_ref().and_then(|id|e.chats.get(id).map(|c|(id,c))){
         let start=c.messages.len().saturating_sub(limit);
-        (c.messages.iter().enumerate().skip(start).map(|(i,m)|row(e,id,i,m)).collect::<Vec<_>>(),start>0,c.peer.who.name.clone(),online(c))
+        (if e.gallery{Vec::new()}else{c.messages.iter().enumerate().skip(start).map(|(i,m)|row(e,id,i,m)).collect::<Vec<_>>()},start>0,c.peer.who.name.clone(),online(c))
     }else{(Vec::new(),false,String::new(),false)};
     let mut files=Vec::new();let mut files_older=false;
     if e.gallery{

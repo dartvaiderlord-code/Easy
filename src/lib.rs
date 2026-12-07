@@ -607,12 +607,14 @@ impl Easy {
                     ui.set_min_width((ui.available_width()-2.0).max(0.0));
                     ui.horizontal(|ui|{
                         chat_ui::device(ui,&c.peer.who.name,46.0);
-                        ui.vertical(|ui|{
-                            ui.label(RichText::new(&c.peer.who.name).size(16.0).strong());
+                        let text_width=(ui.available_width()-50.0).max(32.0);
+                        ui.allocate_ui_with_layout(egui::vec2(text_width,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
+                            ui.set_width(text_width);
+                            ui.add(egui::Label::new(RichText::new(&c.peer.who.name).size(16.0).strong()).truncate());
                             chat_ui::presence(ui,connected);
-                            if !subtitle.is_empty(){ui.label(RichText::new(subtitle).size(12.0).color(if self.dark{Color32::from_rgb(183,190,199)}else{Color32::from_rgb(85,94,105)}));}
+                            if !subtitle.is_empty(){ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(if self.dark{Color32::from_rgb(183,190,199)}else{Color32::from_rgb(85,94,105)})).truncate());}
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{let f=chat_ui::icon(ui,"folder",true).on_hover_text("Файлы устройства");folder_rect=Some(f.rect);folder_clicked=f.clicked();});
+                        let f=chat_ui::icon(ui,"folder",true).on_hover_text("Файлы устройства");folder_rect=Some(f.rect);folder_clicked=f.clicked();
                     });
                 }).response;
                 let mut clickable=response.rect;if let Some(r)=folder_rect{clickable.max.x=r.min.x.max(clickable.min.x);}
@@ -756,7 +758,7 @@ impl Easy {
         let ctx=ui.ctx().clone();
         let mut action: Option<(String, PathBuf, u8)> = None;
         let mut send:Option<(String,Vec<PathBuf>)>=None;
-        let mut close=false;
+        let mut close=false;let mut go_chat=false;
         let mut scope=self.gallery_peer.clone();
         let title=scope.as_ref().and_then(|id|self.chats.get(id)).map(|c|c.peer.who.name.clone()).unwrap_or("Все устройства".into());
         ui.horizontal_wrapped(|ui|{
@@ -767,11 +769,13 @@ impl Easy {
                 let mut peers:Vec<_>=self.chats.iter().collect();peers.sort_by_key(|(_,c)|c.peer.who.name.to_lowercase());
                 for (id,c) in peers{ui.selectable_value(&mut scope,Some(id.clone()),&c.peer.who.name);}
             });
+            if ui.add_enabled(scope.is_some(),egui::Button::new("Чат")).clicked(){go_chat=true;}
             if ui.selectable_label(self.gallery_tiles,"▦ Плитка").clicked(){self.gallery_tiles=true;}
             if ui.selectable_label(!self.gallery_tiles,"☰ Список").clicked(){self.gallery_tiles=false;}
         });
         if scope!=self.gallery_peer{self.open_gallery(scope.clone(),false);}
-        if close{self.gallery=false;self.thumbs.clear();return;}
+        if go_chat{self.gallery=false;self.selected=scope;self.draft.clear();self.chat_search.clear();self.chat_menu=false;self.thumbs.clear();return;}
+        if close{self.gallery=false;if self.gallery_from_home{self.selected=None;}self.thumbs.clear();return;}
         #[cfg(not(target_os="android"))]
         {
             ui.horizontal_wrapped(|ui|{
@@ -832,7 +836,7 @@ impl Easy {
                             ui.allocate_ui_with_layout(egui::vec2(cell,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
                                 ui.set_width(cell);
                                 egui::Frame::group(ui.style()).corner_radius(10).show(ui,|ui|{
-                                    let avail=(cell-16.0).max(60.0);ui.set_width(avail);
+                                    let avail=(cell-16.0).max(60.0);ui.set_width(avail);ui.set_max_width(avail);
                                     let tiles=self.gallery_tiles;
                                     let render=|ui:&mut egui::Ui,cache:&mut HashMap<PathBuf,Option<egui::TextureHandle>>,action:&mut Option<(String,PathBuf,u8)>|{
                                         let size=if tiles{egui::vec2(avail,92.0)}else{egui::vec2(64.0,54.0)};
@@ -852,7 +856,7 @@ impl Easy {
                                         });
                                     };
                                     if tiles{render(ui,&mut self.thumbs,&mut action);details(ui,&mut action);}
-                                    else{ui.horizontal_top(|ui|{render(ui,&mut self.thumbs,&mut action);ui.vertical(|ui|{details(ui,&mut action);});});}
+                                    else{ui.horizontal_top(|ui|{render(ui,&mut self.thumbs,&mut action);let w=ui.available_width().max(40.0);ui.allocate_ui_with_layout(egui::vec2(w,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{ui.set_max_width(w);details(ui,&mut action);});});}
                                 });
                             });
                         }
@@ -983,6 +987,7 @@ impl Easy {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                 if chat_ui::icon(ui,"menu",true).clicked(){self.chat_menu=!self.chat_menu;}
+                if chat_ui::icon(ui,"folder",true).on_hover_text("Файлы чата").clicked(){self.open_gallery(Some(id.clone()),false);}
             });
         });
         ui.add_space(6.0);

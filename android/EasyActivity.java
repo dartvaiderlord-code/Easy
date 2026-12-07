@@ -363,8 +363,9 @@ public final class EasyActivity extends Activity {
             TextView mark=label("audio".equals(kind)?"♫":extension(name),tile?21:15,accent());mark.setGravity(Gravity.CENTER);mark.setBackground(rounded(bg(),10));card.addView(mark,new LinearLayout.LayoutParams(tile?-1:size,size));
         }
         LinearLayout detail=column();detail.setPadding(tile?0:dp(10),tile?dp(8):0,0,0);card.addView(detail,tile?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1));
-        TextView filename=label(name,15,fg());filename.setMaxLines(tile?2:3);filename.setEllipsize(android.text.TextUtils.TruncateAt.END);detail.addView(filename,new LinearLayout.LayoutParams(-1,-2));
+        TextView filename=label(name,15,fg());filename.setMaxLines(tile?2:3);if(tile)filename.setMinLines(2);filename.setEllipsize(android.text.TextUtils.TruncateAt.END);detail.addView(filename,new LinearLayout.LayoutParams(-1,-2));
         detail.addView(label(fileSize(content.optLong("len"))+(data.optBoolean("mine")?" · ↑":" · ↓"),12,muted()));
+        if(filePeer().isEmpty()){JSONArray devices=state.optJSONArray("devices");if(devices!=null)for(int z=0;z<devices.length();z++){JSONObject device=devices.optJSONObject(z);if(device!=null&&device.optString("id").equals(data.optString("peer"))){TextView owner=label(device.optString("name"),11,muted());owner.setSingleLine(true);owner.setEllipsize(android.text.TextUtils.TruncateAt.END);detail.addView(owner);break;}}}
         if(data.optBoolean("pending"))detail.addView(label(data.isNull("error")?"Ожидает отправки":"Ошибка передачи",11,accent()));
         if(data.has("progress")&&!data.isNull("progress")){ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setProgress(data.optInt("progress"));detail.addView(progress,new LinearLayout.LayoutParams(-1,dp(4)));}
         View more=icon("more","Действия с файлом",()->{});more.setOnClickListener(v->messageMenu(data,v));card.addView(more,new LinearLayout.LayoutParams(dp(36),dp(32)));
@@ -393,7 +394,7 @@ public final class EasyActivity extends Activity {
         int bubbleWidth=photo||video?max:Math.min(max,Math.max(dp(112),desired));
         outer.addView(bubble,new LinearLayout.LayoutParams(bubbleWidth,-2));
         if(text){
-            TextView message=label(content.optString("text"),17,ink);message.setMaxWidth(bubbleWidth-dp(18));message.setTextIsSelectable(true);message.setLongClickable(true);message.setHighlightColor(composerDark?0xff679964:0xffb2d49a);message.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);message.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
+            TextView message=label(content.optString("text"),17,ink);message.setMaxWidth(bubbleWidth-dp(18));message.setTextIsSelectable(true);message.setLongClickable(true);message.setIncludeFontPadding(true);message.setMaxLines(Integer.MAX_VALUE);message.setHorizontallyScrolling(false);message.setHighlightColor(composerDark?0xff679964:0xffb2d49a);message.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);message.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
                 @Override public boolean onCreateActionMode(ActionMode mode,Menu menu){menu.add(0,999,50,"Удалить сообщение");return true;}
                 @Override public boolean onPrepareActionMode(ActionMode mode,Menu menu){return false;}
                 @Override public boolean onActionItemClicked(ActionMode mode,MenuItem item){if(item.getItemId()!=999)return false;mode.finish();confirm("Удалить сообщение на этом устройстве?",()->messageAction("delete",data));return true;}
@@ -404,7 +405,7 @@ public final class EasyActivity extends Activity {
             loadMedia(image,content.optString("path"),video,max-dp(18));
             image.setContentDescription(content.optString("name"));image.setOnClickListener(v->messageAction("open_file",data));image.setOnLongClickListener(v->{messageMenu(data,v);return true;});
         }else{
-            TextView file=label(("audio".equals(content.optString("kind"))?"♫  ":"▤  ")+content.optString("name"),16,ink);file.setMaxWidth(bubbleWidth-dp(18));file.setOnClickListener(v->messageAction("open_file",data));file.setOnLongClickListener(v->{messageMenu(data,v);return true;});bubble.addView(file,new LinearLayout.LayoutParams(-1,-2));
+            TextView file=label(("audio".equals(content.optString("kind"))?"♫  ":"▤  ")+content.optString("name"),16,ink);file.setMaxWidth(bubbleWidth-dp(18));file.setMaxLines(Integer.MAX_VALUE);file.setHorizontallyScrolling(false);file.setOnClickListener(v->messageAction("open_file",data));file.setOnLongClickListener(v->{messageMenu(data,v);return true;});bubble.addView(file,new LinearLayout.LayoutParams(-1,-2));
             bubble.addView(label(fileSize(content.optLong("len")),12,ink));
         }
         if(data.has("progress")&&!data.isNull("progress")){ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setProgress(data.optInt("progress"));progress.setProgressTintList(ColorStateList.valueOf(accent()));bubble.addView(progress,new LinearLayout.LayoutParams(-1,dp(4)));}

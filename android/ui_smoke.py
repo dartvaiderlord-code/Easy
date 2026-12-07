@@ -20,6 +20,9 @@ assert msg.get("class")=="android.widget.TextView",msg.attrib
 assert msg.get("long-clickable")=="true",msg.attrib
 x,y,X,Y=bounds(msg)
 assert X-x>=45 and Y-y>=15, msg.attrib
+long=find(lambda n:n.get("text","").startswith("A longer message") and n.get("long-clickable")=="true")
+lx,ly,lX,lY=bounds(long)
+assert lX-lx>X-x and lY-ly>Y-y,(msg.attrib,long.attrib)
 editor=find(lambda n:n.get("class")=="android.widget.EditText")
 tap(editor)
 adb("shell","input","text","EasyCI")
@@ -42,4 +45,10 @@ adb("shell","input","keyevent","4")
 tap(find(lambda n:n.get("content-desc")=="Файлы чата"))
 find(lambda n:n.get("content-desc")=="Список" or n.get("content-desc")=="Плитка")
 tap(find(lambda n:n.get("content-desc")=="Список" or n.get("content-desc")=="Плитка"))
+find(lambda n:n.get("text")=="+  Добавить файлы")
+
+tap(find(lambda n:n.get("content-desc")=="Открыть чат"))
+find(lambda n:n.get("class")=="android.widget.EditText")
+tap(find(lambda n:n.get("content-desc")=="Назад"))
+tap(find(lambda n:n.get("content-desc")=="Файлы Easy CI"))
 find(lambda n:n.get("text")=="+  Добавить файлы")
