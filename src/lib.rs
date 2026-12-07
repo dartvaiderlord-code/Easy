@@ -5,6 +5,7 @@ mod transfer;
 mod zero_copy;
 mod media;
 mod chat_ui;
+mod brand;
 #[cfg(target_os="android")]
 mod native_input;
 #[cfg(target_os = "windows")]
@@ -42,6 +43,13 @@ struct Easy {
     gallery: bool, gallery_search: String, gallery_kind: Option<Kind>, gallery_page: usize,
     thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
     inline_cache: chat_ui::InlineCache,
+    logo: Option<egui::TextureHandle>, search_open: bool, chat_menu: bool, chat_filter_open: bool,
+    #[cfg(target_os="android")]
+    composer_geometry: String,
+    #[cfg(target_os="android")]
+    composer_bottom: i32,
+    #[cfg(target_os="android")]
+    composer_rect: Option<egui::Rect>,
     #[cfg(target_os="android")]
     text_pending: Option<native_input::Pending>,
     #[cfg(target_os = "windows")]
@@ -85,8 +93,8 @@ impl Easy {
             Ok(n) => (Some(n), String::new()), Err(e) => (None, format!("Network: {e}")),
         };
         let mut style = (*cc.egui_ctx.style()).clone();
-        style.spacing.item_spacing = egui::vec2(8.0, 9.0);
-        style.spacing.button_padding = egui::vec2(13.0, 9.0);
+        style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 6.0);
         cc.egui_ctx.set_style(style);
         apply_theme(&cc.egui_ctx, saved.dark);
         #[cfg(target_os = "windows")]
@@ -99,7 +107,13 @@ impl Easy {
             groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
             group_inflight: Default::default(), group_retry: HashMap::new(), speed_testing: false, speed_result: String::new(),
             file_inflight: Default::default(), file_retry: HashMap::new(), file_progress: HashMap::new(),
-            gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(), inline_cache: chat_ui::InlineCache::new(),
+            gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(), inline_cache: chat_ui::InlineCache::new(), logo: brand::texture(&cc.egui_ctx), search_open:false,chat_menu:false,chat_filter_open:false,
+            #[cfg(target_os="android")]
+            composer_geometry:String::new(),
+            #[cfg(target_os="android")]
+            composer_bottom:0,
+            #[cfg(target_os="android")]
+            composer_rect:None,
             #[cfg(target_os="android")]
             text_pending: None,
             #[cfg(target_os = "windows")]
@@ -460,49 +474,36 @@ impl Easy {
         self.dispatch_groups();
         self.dispatch_files();
     }
-    fn list(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Устройства");
-            if ui.button("+ Группа").clicked() { self.group_new = true; }
-        });
-        for g in &self.groups {
-            if ui.selectable_label(self.group_selected.as_ref()==Some(&g.info.id), format!("Группа: {}  ·  {}",g.info.name,g.info.members.len())).clicked() {
-                self.group_selected = Some(g.info.id.clone()); self.selected = None; self.group_draft.clear();
-            }
+    fn list(&mut self,ui:&mut egui::Ui) {
+        if self.search_open {
+            field!(self,ui,search,"Поиск устройства",ui.available_width(),34.0,native_input::Target::Search);
+            ui.add_space(6.0);
         }
-        if !self.groups.is_empty() {ui.separator();}
-        ui.label(RichText::new("Локальная сеть · без серверов").weak().small());
-        ui.add_space(6.0);
-        field!(self,ui,search,"Поиск устройства",ui.available_width(),34.0,native_input::Target::Search);
-        let query = self.search.trim().to_lowercase();
-        let mut keys: Vec<_> = self.chats.keys().filter(|k| self.chats[*k].peer.who.name.to_lowercase().contains(&query)).cloned().collect();
-        keys.sort_by_key(|k| (!online(&self.chats[k]), self.chats[k].peer.who.name.to_lowercase()));
-        ui.add_space(6.0);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if keys.is_empty() { ui.label(if query.is_empty() { "Поиск устройств…" } else { "Нет совпадений" }); }
-            for k in keys {
-                let c = &self.chats[&k];
-                let connected = online(c);
-                let subtitle: String = c.messages.last().map(|m| m.summary().chars().take(42).collect()).unwrap_or_else(|| if connected { "В сети".into() } else { "Не в сети".into() });
-                let selected = self.selected.as_ref() == Some(&k);
-                let response = ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 60.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(42.0, 42.0), egui::Sense::hover());
-                    let color = avatar_color(c.peer.who.id.bytes().fold(0u8, |a,b| a.wrapping_add(b)) % 4);
-                    ui.painter().circle_filled(rect.center(), 20.0, color);
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initials(&c.peer.who.name), egui::FontId::proportional(17.0), Color32::WHITE);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&c.peer.who.name).strong());
-                        ui.label(RichText::new(subtitle).weak().small());
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("●").color(if connected { Color32::from_rgb(73, 195, 139) } else { Color32::GRAY }));
+        let query=self.search.trim().to_lowercase();
+        let mut keys:Vec<_>=self.chats.keys().filter(|k|self.chats[*k].peer.who.name.to_lowercase().contains(&query)).cloned().collect();
+        keys.sort_by_key(|k|(!online(&self.chats[k]),std::cmp::Reverse(self.chats[k].messages.last().map(|m|m.time).unwrap_or(0)),self.chats[k].peer.who.name.to_lowercase()));
+        egui::ScrollArea::vertical().show(ui,|ui|{
+            if keys.is_empty(){ui.label(RichText::new(if query.is_empty(){"Поиск устройств…"}else{"Нет совпадений"}).weak());}
+            for k in keys{
+                let c=&self.chats[&k];let connected=online(c);let selected=self.selected.as_ref()==Some(&k);
+                let subtitle:String=c.messages.last().map(|m|m.summary().chars().take(38).collect()).unwrap_or_default();
+                let color=if selected {if self.dark{Color32::from_rgb(54,63,34)}else{Color32::from_rgb(231,241,199)}} else if self.dark{Color32::from_rgb(27,31,38)}else{Color32::from_rgb(240,242,245)};
+                let frame=egui::Frame::new().fill(color).corner_radius(15).inner_margin(10);
+                let response=frame.show(ui,|ui|{
+                    ui.set_min_width((ui.available_width()-2.0).max(0.0));
+                    ui.horizontal(|ui|{
+                        chat_ui::device(ui,&c.peer.who.name,46.0);
+                        ui.vertical(|ui|{
+                            ui.label(RichText::new(&c.peer.who.name).size(16.0).strong());
+                            chat_ui::presence(ui,connected);
+                            if !subtitle.is_empty(){ui.label(RichText::new(subtitle).size(12.0).color(if self.dark{Color32::from_rgb(183,190,199)}else{Color32::from_rgb(85,94,105)}));}
+                        });
                     });
                 }).response;
-                let click = ui.interact(response.rect, egui::Id::new(("device", &k)), egui::Sense::click());
-                if selected || click.hovered() {
-                    ui.painter().rect_stroke(response.rect, 12.0, egui::Stroke::new(1.0_f32, if selected { accent(self.dark) } else { ui.visuals().widgets.hovered.bg_stroke.color }), egui::StrokeKind::Inside);
-                }
-                if click.clicked() { self.group_selected = None; self.selected = Some(k); self.chat_search.clear(); self.show_files = false; }
+                let click=ui.interact(response.rect,egui::Id::new(("device", &k)),egui::Sense::click());
+                if selected||click.hovered(){ui.painter().rect_stroke(response.rect,15.0,egui::Stroke::new(1.0,accent(self.dark)),egui::StrokeKind::Inside);}
+                if click.clicked(){self.group_selected=None;self.selected=Some(k);self.chat_search.clear();self.show_files=false;self.chat_menu=false;self.chat_filter_open=false;self.draft.clear();}
+                ui.add_space(3.0);
             }
         });
     }
@@ -791,28 +792,35 @@ impl Easy {
     }
     fn conversation(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let Some(id) = self.selected.clone() else { ui.centered_and_justified(|ui| { ui.label("Выберите устройство, чтобы начать общение"); }); return; };
-        ui.horizontal(|ui| {
-            if narrow && chat_ui::icon(ui,"back",true).clicked() { self.selected = None; }
-            if let Some(c) = self.chats.get(&id) { ui.heading(&c.peer.who.name); }
+        ui.horizontal(|ui|{
+            if narrow&&chat_ui::icon(ui,"back",true).clicked(){self.selected=None;self.chat_menu=false;}
+            if let Some(c)=self.chats.get(&id){
+                chat_ui::device(ui,&c.peer.who.name,38.0);
+                ui.vertical(|ui|{ui.label(RichText::new(&c.peer.who.name).size(17.0).strong());chat_ui::presence(ui,online(c));});
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                if chat_ui::icon(ui,"menu",true).clicked(){self.chat_menu=!self.chat_menu;}
+            });
         });
         ui.separator();
-        if self.selected.is_none() { return; }
-        ui.horizontal_wrapped(|ui| {
-            let available = self.chats.get(&id).map(online).unwrap_or(false) && self.net.is_some() && !self.speed_testing;
-            if ui.add_enabled(available,egui::Button::new("Тест скорости")).clicked() {
-                if let (Some(net),Some(c)) = (&self.net,self.chats.get(&id)) {
-                    self.speed_testing = true; self.speed_result = "Измерение…".into(); net.speed_test(c.peer.clone());
+        if self.selected.is_none(){return;}
+        if self.chat_menu{
+            ui.horizontal_wrapped(|ui|{
+                if ui.button("Поиск по чату").clicked(){self.chat_filter_open=!self.chat_filter_open;self.chat_menu=false;}
+                if ui.button("Вложения").clicked(){self.show_files=!self.show_files;self.chat_menu=false;}
+                let available=self.chats.get(&id).map(online).unwrap_or(false)&&self.net.is_some()&&!self.speed_testing;
+                if ui.add_enabled(available,egui::Button::new("Тест скорости")).clicked(){
+                    if let (Some(net),Some(c))=(&self.net,self.chats.get(&id)){self.speed_testing=true;self.speed_result="Измерение…".into();net.speed_test(c.peer.clone());}
                 }
-            }
-            if !self.speed_result.is_empty() { ui.label(RichText::new(&self.speed_result).weak().small()); }
-        });
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 90.0).max(40.0);
-            field!(self,ui,chat_search,"Поиск по чату",width,32.0,native_input::Target::ChatSearch);
-            ui.toggle_value(&mut self.show_files, "Файлы");
-        });
+            });
+            if !self.speed_result.is_empty(){ui.label(&self.speed_result);}
+        }
+        if self.chat_filter_open{
+            field!(self,ui,chat_search,"Поиск по чату",ui.available_width(),32.0,native_input::Target::ChatSearch);
+        }
+        if self.show_files{if ui.button("Показать все сообщения").clicked(){self.show_files=false;}}
         let filter = self.chat_search.trim().to_lowercase();
-        let room = (ui.available_height() - 115.0).max(40.0);
+        let room = (ui.available_height() - 62.0 - if self.progress.contains_key(&id) {24.0}else{0.0}).max(24.0);
         let mut preview_request = None;
         let mut play_request = None;
         let mut retry_file = None;
@@ -820,7 +828,7 @@ impl Easy {
         let mut export_request = None;
         #[cfg(not(target_os = "android"))]
         let mut folder_request = None;
-        egui::ScrollArea::vertical().id_salt(&id).max_height(room).stick_to_bottom(true).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(&id).max_height(room).min_scrolled_height(room).auto_shrink([false,false]).stick_to_bottom(true).show(ui, |ui| {
             if let Some(c) = self.chats.get(&id) {
                 if c.messages.is_empty() { ui.label(RichText::new("Начните диалог").weak()); }
                 for message in &c.messages {
@@ -829,22 +837,37 @@ impl Easy {
                     let mine = message.mine;
                     let layout = if mine { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
                     ui.with_layout(layout, |ui| {
-                        let fill = if mine { if self.dark { Color32::from_rgb(68, 61, 34) } else { Color32::from_rgb(255, 242, 174) } } else { ui.visuals().widgets.inactive.bg_fill };
-                        egui::Frame::new().fill(fill).corner_radius(12).inner_margin(12).show(ui, |ui| {
-                            ui.set_max_width((ui.available_width() * 0.78).max(100.0));
+                        let fill=if mine{Color32::from_rgb(216,236,108)}else if self.dark{Color32::from_rgb(39,44,54)}else{Color32::from_rgb(234,237,242)};
+                        let ink=if mine{Color32::from_rgb(28,38,19)}else if self.dark{Color32::from_rgb(237,240,245)}else{Color32::from_rgb(28,34,43)};
+                        egui::Frame::new().fill(fill).corner_radius(15).inner_margin(8).show(ui, |ui| {
+                            ui.visuals_mut().override_text_color=Some(ink);
+                            ui.set_max_width((ui.available_width() * 0.78).clamp(80.0,440.0));
                             match &message.content {
                                 Content::Text(text) => {
                                     ui.vertical(|ui| {
-                                        ui.add(egui::Label::new(text).wrap());
-                                        if message.mine && message.id.is_some() {
-                                            ui.label(RichText::new(if message.pending { "В очереди" } else { "Доставлено" }).weak().small());
-                                        }
+                                        ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap());
+                                        ui.horizontal(|ui|{
+                                            ui.label(RichText::new(chat_ui::time_label(message.time)).color(ink).size(10.0));
+                                            if message.mine&&message.id.is_some(){
+                                                let(r,_)=ui.allocate_exact_size(egui::vec2(17.0,11.0),egui::Sense::hover());
+                                                let p=ui.painter();let st=egui::Stroke::new(1.5,ink);let c=r.center();
+                                                if message.pending{p.circle_stroke(c,4.0,st);p.line(vec![c+egui::vec2(0.0,-3.0),c,c+egui::vec2(2.0,1.0)],st);}
+                                                else{for x in [-3.0,3.0]{p.line(vec![c+egui::vec2(x-4.0,0.0),c+egui::vec2(x-1.0,3.0),c+egui::vec2(x+5.0,-4.0)],st);}}
+                                            }
+                                        });
                                     });
                                 }
                                 Content::File { name, path, len } => {
                                     ui.vertical(|ui| {
-                                        ui.label(RichText::new(name).strong());
-                                        ui.label(RichText::new(format!("{:.2} МБ", *len as f64 / 1e6)).weak().small());
+                                        let kind=Kind::from_name(name);
+                                        if self.inline_cache.show(ui,path,kind,
+                                            #[cfg(target_os="android")] self.android_app.as_ref(),
+                                            #[cfg(target_os="android")] &self.data) {
+                                            if kind==Kind::Photo {preview_request=Some((name.clone(),path.clone()));}
+                                            else {play_request=Some((name.clone(),path.clone()));}
+                                        }
+                                        ui.label(RichText::new(name).color(ink).size(13.0));
+                                        ui.label(RichText::new(format!("{:.2} МБ · {} · {}",*len as f64/1e6,kind.label(),chat_ui::time_label(message.time))).color(ink).size(11.0));
                                         if message.mine && message.pending {
                                             if let Some(error)=&message.file_error {
                                                 ui.label(RichText::new(error).weak().small());
@@ -855,20 +878,13 @@ impl Easy {
                                                 } else {ui.label(RichText::new("В очереди · докачка автоматически").weak().small());}
                                             }
                                         } else if message.mine {ui.label(RichText::new("Доставлено").weak().small());}
-                                        let kind = Kind::from_name(name);
-                                        if self.inline_cache.show(ui,path,kind,
-                                            #[cfg(target_os="android")] self.android_app.as_ref(),
-                                            #[cfg(target_os="android")] &self.data) {
-                                            if kind==Kind::Photo {preview_request=Some((name.clone(),path.clone()));}
-                                            else {play_request=Some((name.clone(),path.clone()));}
-                                        }
-                                        ui.label(RichText::new(kind.label()).weak().small());
-                                        if kind == Kind::Photo && ui.button("Посмотреть фото").clicked() { preview_request = Some((name.clone(), path.clone())); }
-                                        if matches!(kind, Kind::Audio | Kind::Video) && ui.button("Воспроизвести").clicked() { play_request = Some((name.clone(), path.clone())); }
-                                        #[cfg(not(target_os = "android"))]
-                                        if ui.button("Показать в папке").clicked() { folder_request = path.parent().map(|p| p.to_path_buf()); }
-                                        #[cfg(target_os = "android")]
-                                        if ui.button("Сохранить как…").clicked() { export_request = Some((name.clone(), path.clone())); }
+                                        if kind==Kind::Audio && ui.button("Воспроизвести").clicked(){play_request=Some((name.clone(),path.clone()));}
+                                        ui.menu_button("Действия",|ui|{
+                                            #[cfg(not(target_os="android"))]
+                                            if ui.button("Показать в папке").clicked(){folder_request=path.parent().map(|p|p.to_path_buf());ui.close_menu();}
+                                            #[cfg(target_os="android")]
+                                            if ui.button("Сохранить как…").clicked(){export_request=Some((name.clone(),path.clone()));ui.close_menu();}
+                                        });
                                     });
                                 }
                             }
@@ -894,25 +910,37 @@ impl Easy {
             if !paths.is_empty() { self.send_files(&id, paths); }
         }
         let connected = self.chats.get(&id).map(online).unwrap_or(false);
-        if !connected { ui.label(RichText::new("Не в сети · сообщение будет доставлено позже").weak()); }
+
         if let Some((done, total, mbps)) = self.progress.get(&id) {
             ui.add(egui::ProgressBar::new(if *total == 0 { 1.0 } else { *done as f32 / *total as f32 }).text(format!("{:.1} Мбит/с", mbps)));
         }
-        ui.horizontal(|ui| {
-            if ui.button("+").clicked() {
-                #[cfg(not(target_os = "android"))]
-                if let Some(paths) = rfd::FileDialog::new().pick_files() { self.send_files(&id, paths); }
-                #[cfg(target_os = "android")]
-                { self.pick_android(id.clone()); }
+        ui.horizontal(|ui|{
+            if chat_ui::icon(ui,"plus",true).clicked(){
+                #[cfg(not(target_os="android"))]
+                if let Some(paths)=rfd::FileDialog::new().pick_files(){self.send_files(&id,paths);}
+                #[cfg(target_os="android")]
+                self.pick_android(id.clone());
             }
-            #[cfg(any(target_os = "android",target_os = "windows"))]
-            if chat_ui::icon(ui,"mic",connected).on_hover_text("Голосовое сообщение").clicked() { self.voice(id.clone()); }
-            let width = (ui.available_width() - 55.0).max(30.0);
-            let input = field!(self,ui,draft,"Сообщение",width,40.0,native_input::Target::Draft(id.clone()));
-            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (chat_ui::icon(ui,"send",true).clicked() || enter) && !self.draft.trim().is_empty() {
-                let text = std::mem::take(&mut self.draft);
-                self.queue_text(&id, text);
+            let width=(ui.available_width()-96.0).max(35.0);
+            #[cfg(target_os="android")]
+            {
+                let (r,_)=ui.allocate_exact_size(egui::vec2(width,42.0),egui::Sense::hover());
+                ui.painter().rect_filled(r,21.0,ui.visuals().widgets.inactive.bg_fill);
+                self.composer_rect=Some(r);
+            }
+            #[cfg(not(target_os="android"))]
+            let input=ui.add_sized([width,42.0],egui::TextEdit::singleline(&mut self.draft).hint_text("Сообщение").margin(egui::vec2(12.0,10.0)));
+            #[cfg(any(target_os="android",target_os="windows"))]
+            if chat_ui::icon(ui,"mic",connected).on_hover_text("Голосовое сообщение").clicked(){self.voice(id.clone());}
+            #[cfg(not(target_os="android"))]
+            let enter=input.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
+            #[cfg(target_os="android")]
+            let enter=false;
+            if (chat_ui::icon(ui,"send",true).clicked()||enter)&&!self.draft.trim().is_empty(){
+                let text=std::mem::take(&mut self.draft);
+                #[cfg(target_os="android")]
+                if let Some(app)=&self.android_app{let _=android_files::composer_clear(app,&id,&text);}
+                self.queue_text(&id,text);
             }
         });
     }
@@ -927,6 +955,23 @@ impl eframe::App for Easy {
         #[cfg(target_os="android")]
         self.poll_native_text();
         self.inline_cache.poll(ctx);
+        #[cfg(target_os="android")]
+        {
+            self.composer_rect=None;
+            if let Some(app)=&self.android_app{
+                if let Ok(state)=android_files::composer_read(app){
+                    self.composer_bottom=state.bottom;
+                    if self.selected.as_ref()==Some(&state.key){
+                        self.draft=state.text;
+                        if state.send&&!self.draft.trim().is_empty(){
+                            let text=std::mem::take(&mut self.draft);
+                            let _=android_files::composer_clear(app,&state.key,&text);
+                            self.queue_text(&state.key,text);
+                        }
+                    }
+                }
+            }
+        }
         #[cfg(target_os = "android")]
         if !self.background_initialized {
             self.background_initialized = true;
@@ -940,8 +985,8 @@ impl eframe::App for Easy {
             // Respect the reported content rect, retaining a conservative fallback
             // when an OEM reports an empty or full-surface rectangle.
             let scale = ctx.pixels_per_point().max(0.1);
-            let mut top = 36.0_f32;
-            let mut bottom = 32.0_f32;
+            let mut top = 18.0_f32;
+            let mut bottom = 18.0_f32;
             let mut left = 0.0_f32;
             let mut right = 0.0_f32;
             if let Some(app) = &self.android_app {
@@ -958,7 +1003,8 @@ impl eframe::App for Easy {
                 }
             }
             // Avoid consuming the whole viewport when the IME is visible.
-            top = top.min(safe.height() * 0.2);
+            if self.composer_bottom>0 {let ime=(safe.height()-self.composer_bottom as f32/scale).max(0.0);bottom=bottom.max(ime);}
+            top = top.min(safe.height() * 0.12);
             bottom = bottom.min((safe.height() - top - 120.0).max(0.0));
             left = left.min(safe.width() * 0.2);
             right = right.min(safe.width() * 0.2);
@@ -979,29 +1025,29 @@ impl eframe::App for Easy {
             safe.max -= egui::vec2(right, bottom);
         }
         let narrow = safe.width() < 620.0;
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(RichText::new("Easy").color(accent(self.dark)).size(25.0));
-                if !narrow { if let Some(n) = &self.net { ui.label(RichText::new(&n.who.name).weak().small()); } }
-                let (r, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 11.0, avatar_color(self.avatar));
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initials(&self.name_edit), egui::FontId::proportional(11.0), Color32::WHITE);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if chat_ui::icon(ui,"settings",true).on_hover_text("Настройки").clicked() { self.settings = !self.settings; }
-                    if ui.button("Файлы").clicked() { self.gallery = !self.gallery; }
+        if !narrow||self.selected.is_none(){
+            egui::TopBottomPanel::top("top").show(ctx,|ui|{
+                ui.horizontal(|ui|{
+                    if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
+                    ui.heading(RichText::new("Easy").color(accent(self.dark)).size(25.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        if chat_ui::icon(ui,"settings",true).on_hover_text("Настройки").clicked(){self.settings=!self.settings;}
+                        if chat_ui::icon(ui,"folder",true).on_hover_text("Файлы").clicked(){self.gallery=!self.gallery;}
+                        if chat_ui::icon(ui,"search",true).on_hover_text("Поиск").clicked(){self.search_open=!self.search_open;if !self.search_open{self.search.clear();}}
+                    });
                 });
             });
-        });
-        if !self.status.is_empty() { egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+        }
+        if !self.status.is_empty() && !self.status.starts_with("Выбрано файлов:") { egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| { if ui.button("×").clicked() { self.status.clear(); } ui.label(&self.status); });
         }); }
         if !narrow {
-            egui::SidePanel::left("devices").default_width(260.0).min_width(180.0).show(ctx, |ui| self.list(ui));
+            egui::SidePanel::left("devices").default_width(300.0).min_width(210.0).show(ctx, |ui| self.list(ui));
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            if self.group_selected.is_some() { self.group_ui(ui,narrow); } else if narrow && self.selected.is_none() { self.list(ui); } else { self.conversation(ui, narrow); }
+            if narrow && self.selected.is_none() { self.list(ui); } else { self.conversation(ui, narrow); }
         });
-        self.create_group_ui(ctx,safe);
+        // Group protocol, history and UI methods retained; group navigation hidden.
         self.gallery_ui(ctx, safe);
         #[cfg(target_os = "windows")]
         {
@@ -1047,7 +1093,7 @@ impl eframe::App for Easy {
                 }
                 ui.label("Цвет локального аватара");
                 ui.horizontal(|ui| { for i in 0..4 {
-                    if ui.selectable_label(self.avatar == i, RichText::new("●").size(23.0).color(avatar_color(i))).clicked() { self.avatar = i; }
+                    if ui.selectable_label(self.avatar == i, format!("Цвет {}",i+1)).clicked() { self.avatar = i; }
                 }});
                 ui.separator();
                 #[cfg(target_os = "android")]
@@ -1077,7 +1123,7 @@ impl eframe::App for Easy {
                 }
                 ui.separator();
                 ui.label("Скорость исходящей передачи (на файл)");
-                ui.selectable_value(&mut self.unlimited, true, "∞  Без ограничений");
+                ui.selectable_value(&mut self.unlimited, true, "Без ограничений");
                 ui.selectable_value(&mut self.unlimited, false, "Ограничить скорость");
                 if self.unlimited {
                     ui.label(RichText::new("Максимум возможностей вашей сети").weak());
@@ -1110,6 +1156,19 @@ impl eframe::App for Easy {
             });
             if let Some(d) = decision { if let Some(o) = self.offers.pop_front() { let _ = o.reply.try_send(d); } }
         }
+        #[cfg(target_os="android")]
+        if let Some(app)=&self.android_app{
+            let enabled=!self.settings&&!self.gallery&&self.preview.is_none()&&self.offers.is_empty()&&self.pending_file.is_none()&&self.text_pending.is_none();
+            let (key,geometry)=if enabled{
+                if let (Some(id),Some(r))=(&self.selected,self.composer_rect){
+                    let k=ctx.pixels_per_point();(id.clone(),format!("{},{},{},{}",(r.min.x*k).round() as i32,(r.min.y*k).round() as i32,(r.width()*k).round() as i32,(r.height()*k).round() as i32))
+                }else{(String::new(),String::new())}
+            }else{(String::new(),String::new())};
+            let signature=format!("{key}|{geometry}|{}",self.dark);
+            if signature!=self.composer_geometry{
+                if android_files::composer(app,&key,&self.draft,&geometry,self.dark).is_ok(){self.composer_geometry=signature;}
+            }
+        }
     }
 }
 fn online(chat: &Chat) -> bool { chat.seen.map(|t| t.elapsed() < Duration::from_secs(12)).unwrap_or(false) }
@@ -1118,20 +1177,18 @@ fn avatar_color(i: u8) -> Color32 {
     [Color32::from_rgb(65, 113, 169), Color32::from_rgb(53, 134, 106), Color32::from_rgb(133, 98, 167), Color32::from_rgb(156, 112, 52)][(i % 4) as usize]
 }
 fn accent(dark: bool) -> Color32 { if dark { Color32::from_rgb(246, 221, 78) } else { Color32::from_rgb(135, 105, 0) } }
-fn apply_theme(ctx: &egui::Context, dark: bool) {
-    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    v.panel_fill = if dark { Color32::from_rgb(20, 25, 32) } else { Color32::from_rgb(248, 249, 251) };
-    v.window_fill = v.panel_fill;
-    if dark {
-        v.override_text_color = Some(Color32::from_rgb(235,238,243));
-        v.widgets.inactive.fg_stroke.color=Color32::from_rgb(225,229,235);
-        v.widgets.noninteractive.fg_stroke.color=Color32::from_rgb(180,188,199);
-        v.widgets.inactive.bg_fill=Color32::from_rgb(43,51,62);
-        v.widgets.hovered.bg_fill=Color32::from_rgb(57,66,79);
-        v.extreme_bg_color=Color32::from_rgb(28,34,42);
-    }
-    v.selection.bg_fill = if dark { Color32::from_rgb(78, 70, 32) } else { Color32::from_rgb(255, 238, 154) };
-    v.selection.stroke.color = accent(dark);
+fn apply_theme(ctx:&egui::Context,dark:bool){
+    let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
+    v.panel_fill=if dark{Color32::from_rgb(16,19,25)}else{Color32::from_rgb(250,251,252)};
+    v.window_fill=if dark{Color32::from_rgb(28,32,40)}else{Color32::WHITE};
+    v.override_text_color=Some(if dark{Color32::from_rgb(235,238,244)}else{Color32::from_rgb(29,34,44)});
+    v.widgets.inactive.bg_fill=if dark{Color32::from_rgb(34,39,48)}else{Color32::from_rgb(234,237,242)};
+    v.widgets.hovered.bg_fill=if dark{Color32::from_rgb(47,54,64)}else{Color32::from_rgb(220,225,230)};
+    v.widgets.noninteractive.fg_stroke.color=if dark{Color32::from_rgb(174,184,197)}else{Color32::from_rgb(89,101,115)};
+    v.extreme_bg_color=v.widgets.inactive.bg_fill;
+    v.selection.bg_fill=Color32::from_rgb(110,125,55);
+    v.selection.stroke.color=accent(dark);
+    for w in [&mut v.widgets.inactive,&mut v.widgets.hovered,&mut v.widgets.active]{w.corner_radius=egui::CornerRadius::same(12);}
     ctx.set_visuals(v);
 }
 #[cfg(not(target_os = "android"))]

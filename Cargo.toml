@@ -1,6 +1,6 @@
 [package]
 name = "easy"
-version = "0.8.2"
+version = "0.9.0"
 edition = "2021"
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -11,6 +11,7 @@ path = "src/main.rs"
 eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.22"
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 uuid = { version = "1", features = ["v4"] }

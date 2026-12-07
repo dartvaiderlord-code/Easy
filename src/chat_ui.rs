@@ -5,8 +5,10 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let (rect,response)=ui.allocate_exact_size(Vec2::new(42.0,40.0),if enabled {egui::Sense::click()} else {egui::Sense::hover()});
     let v=if !enabled {&ui.visuals().widgets.noninteractive} else {ui.style().interact(&response)};
     let p=ui.painter();
-    p.rect_filled(rect,8.0,v.bg_fill);
-    let color=v.fg_stroke.color;
+    let dark=ui.visuals().dark_mode;
+    let bg=if name=="send" {Color32::from_rgb(241,245,105)} else if response.hovered() {if dark {Color32::from_rgb(48,53,62)} else {Color32::from_rgb(225,229,234)}} else if dark {Color32::from_rgb(34,39,47)} else {Color32::from_rgb(237,239,243)};
+    p.circle_filled(rect.center(),19.0,bg);
+    let color=if name=="send" {Color32::from_rgb(29,34,19)} else {v.fg_stroke.color};
     let c=rect.center();
     let at=|x:f32,y:f32| c+Vec2::new(x,y);
     let stroke=Stroke::new(1.8,color);
@@ -24,6 +26,9 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
             for i in 0..8 {let a=i as f32*std::f32::consts::TAU/8.0;let d=Vec2::new(a.cos(),a.sin());p.line_segment([c+d*8.0,c+d*11.0],Stroke::new(3.0,color));}
             p.circle_stroke(c,8.0,Stroke::new(2.5,color));p.circle_stroke(c,3.0,stroke);
         },
+        "search" => {p.circle_stroke(at(-2.0,-2.0),7.0,stroke);p.line_segment([at(3.0,3.0),at(10.0,10.0)],stroke);},
+        "folder" => {p.line(vec![at(-11.0,8.0),at(-11.0,-8.0),at(-3.0,-8.0),at(0.0,-5.0),at(11.0,-5.0),at(11.0,8.0),at(-11.0,8.0)],stroke);},
+        "menu" => {for y in [-7.0,0.0,7.0] {p.circle_filled(at(0.0,y),1.8,color);}},
         "back" => {p.line(vec![at(4.0,-9.0),at(-5.0,0.0),at(4.0,9.0)],stroke);},
         _ => {p.line_segment([at(-7.0,0.0),at(7.0,0.0)],stroke);p.line_segment([at(0.0,-7.0),at(0.0,7.0)],stroke);}
     }
@@ -67,7 +72,7 @@ impl InlineCache {
         #[cfg(target_os="android")] data:&Path,
     )->bool {
         if !matches!(kind,Kind::Photo|Kind::Video) {return false;}
-        let width=ui.available_width().clamp(72.0,250.0);
+        let width=ui.available_width().clamp(72.0,300.0);
         let (r,response)=ui.allocate_exact_size(Vec2::new(width,width*0.68),egui::Sense::click());
         if !ui.is_rect_visible(r) {return response.clicked();}
         if !self.entries.contains_key(path) && self.active<2 {
@@ -112,3 +117,33 @@ impl InlineCache {
         response.clicked()
     }
 }
+
+pub fn device_kind(name:&str)->u8 {
+    let n=name.to_lowercase();
+    if ["tablet","планшет","ipad","tab "].iter().any(|k|n.contains(k)) {2}
+    else if ["laptop","ноут","notebook","macbook"].iter().any(|k|n.contains(k)) {3}
+    else if ["android","phone","телефон","iphone","смартфон"].iter().any(|k|n.contains(k)) {0}
+    else {1}
+}
+pub fn device(ui:&mut egui::Ui,name:&str,size:f32) {
+    let (r,_)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::hover());
+    let p=ui.painter();let center=r.center();let k=device_kind(name);let q=size/44.0;
+    let colors=[Color32::from_rgb(84,101,43),Color32::from_rgb(57,78,101),Color32::from_rgb(83,65,112),Color32::from_rgb(98,88,49)];
+    p.circle_filled(center,size*0.49,colors[k as usize]);
+    let stroke=Stroke::new(1.9*q,Color32::from_rgb(239,242,235));
+    let at=|x:f32,y:f32|center+Vec2::new(x*q,y*q);
+    let shape=|w:f32,h:f32|egui::Rect::from_center_size(center,Vec2::new(w*q,h*q));
+    match k {
+        0|2=>{p.rect_stroke(shape(if k==0 {14.0}else{21.0},26.0),3.0,stroke,egui::StrokeKind::Inside);p.circle_filled(at(0.0,9.0),q,stroke.color);},
+        3=>{p.rect_stroke(shape(24.0,17.0),2.0,stroke,egui::StrokeKind::Inside);p.line(vec![at(-12.0,8.5),at(-15.0,12.0),at(15.0,12.0),at(12.0,8.5)],stroke);},
+        _=>{p.rect_stroke(egui::Rect::from_center_size(at(0.0,-3.0),Vec2::new(27.0*q,18.0*q)),3.0,stroke,egui::StrokeKind::Inside);p.line_segment([at(0.0,6.0),at(0.0,12.0)],stroke);p.line_segment([at(-7.0,12.0),at(7.0,12.0)],stroke);}
+    }
+}
+pub fn presence(ui:&mut egui::Ui,online:bool) {
+    ui.horizontal(|ui|{
+        let color=if online {Color32::from_rgb(103,217,113)}else{Color32::from_rgb(146,153,163)};
+        let (r,_)=ui.allocate_exact_size(Vec2::splat(8.0),egui::Sense::hover());ui.painter().circle_filled(r.center(),3.4,color);
+        ui.label(egui::RichText::new(if online {"В сети"}else{"Не в сети"}).size(12.0).color(color));
+    });
+}
+pub fn time_label(seconds:u64)->String {let m=(seconds/60)%1440;format!("{:02}:{:02}",m/60,m%60)}

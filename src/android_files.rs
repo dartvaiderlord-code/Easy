@@ -50,3 +50,23 @@ pub fn edit_text(app:&AndroidApp,token:&str,title:&str,text:&str)->Result<(),Str
 pub fn video_thumb(app:&AndroidApp,path:&std::path::Path,out:&std::path::Path)->Result<(),String>{
     call(app,"easyVideoThumb",&[path.to_str().ok_or("Invalid path")?,out.to_str().ok_or("Invalid path")?])
 }
+
+#[derive(serde::Deserialize,Default)]
+#[serde(default)]
+pub struct ComposerState {pub key:String,pub text:String,pub send:bool,pub bottom:i32}
+pub fn composer_read(app:&AndroidApp)->Result<ComposerState,String>{
+    (||->Result<ComposerState,Box<dyn std::error::Error>>{
+        let vm=unsafe{JavaVM::from_raw(app.vm_as_ptr().cast())}?;
+        let mut env=vm.attach_current_thread()?;
+        let activity=unsafe{JObject::from_raw(app.activity_as_ptr().cast())};
+        let result=env.call_method(&activity,"easyComposerRead","()Ljava/lang/String;",&[]);
+        if env.exception_check()?{env.exception_clear()?;}
+        let obj=result?.l()?;
+        let string=jni::objects::JString::from(obj);
+        let text:String=env.get_string(&string)?.into();
+        env.delete_local_ref(string)?;
+        Ok(serde_json::from_str(&text)?)
+    })().map_err(|e|e.to_string())
+}
+pub fn composer(app:&AndroidApp,key:&str,text:&str,geometry:&str,dark:bool)->Result<(),String>{call(app,"easyComposer",&[key,text,geometry,if dark{"1"}else{"0"}])}
+pub fn composer_clear(app:&AndroidApp,key:&str,text:&str)->Result<(),String>{call(app,"easyComposerClear",&[key,text])}
