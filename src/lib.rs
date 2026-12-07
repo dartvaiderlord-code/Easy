@@ -49,6 +49,8 @@ struct Easy {
     net: Option<Network>, rx: Receiver<Event>, chats: HashMap<String, Chat>,
     context_target: Option<ContextTarget>, confirm_delete: Option<LocalAction>,
     device_icons:HashMap<String,u8>,
+    device_icon_target:Option<String>,
+    message_picks:std::collections::BTreeSet<(String,usize,String)>, file_picks:std::collections::BTreeSet<PathBuf>,
     #[cfg(target_os="android")]
     inline_selection:Option<(String,chat_ui::InlineSelection)>,
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
@@ -137,7 +139,7 @@ impl Easy {
         #[cfg(target_os = "windows")]
         let tray = windows_tray::Tray::new(ctx).ok();
         let device_icons:HashMap<String,u8>=storage::load(&data.join("device-icons.json")).unwrap_or_default();
-        Self { net, rx, chats, device_icons, selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
+        Self { net, rx, chats, device_icons, device_icon_target:None, message_picks:Default::default(),file_picks:Default::default(),selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
             context_target:None, confirm_delete:None,
             #[cfg(target_os="android")]
             inline_selection:None,
@@ -627,11 +629,11 @@ impl Easy {
                 let subtitle:String=c.messages.last().map(|m|m.summary().chars().take(38).collect()).unwrap_or_default();
                 let color=if selected {if self.dark{Color32::from_rgb(55,100,61)}else{Color32::from_rgb(225,242,203)}} else if self.dark{Color32::from_rgb(65,70,64)}else{Color32::from_rgb(244,239,229)};
                 let frame=egui::Frame::new().fill(color).corner_radius(15).inner_margin(10);
-                let mut folder_clicked=false;let mut folder_rect=None;
+                let mut folder_clicked=false;let mut folder_rect=None;let mut avatar_rect=None;let mut avatar_clicked=false;
                 let response=frame.show(ui,|ui|{
                     ui.set_min_width((ui.available_width()-2.0).max(0.0));
                     ui.horizontal(|ui|{
-                        chat_ui::device(ui,&c.peer.who.name,46.0);
+                        let avatar=chat_ui::device_with_kind(ui,self.peer_icon(&k,&c.peer.who.name),46.0).on_hover_text("Изменить иконку устройства");avatar_rect=Some(avatar.rect);avatar_clicked=avatar.clicked();
                         let text_width=(ui.available_width()-50.0).max(32.0);
                         ui.allocate_ui_with_layout(egui::vec2(text_width,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
                             ui.set_width(text_width);
@@ -642,7 +644,8 @@ impl Easy {
                         let f=chat_ui::icon(ui,"folder",true).on_hover_text("Файлы устройства");folder_rect=Some(f.rect);folder_clicked=f.clicked();
                     });
                 }).response;
-                let mut clickable=response.rect;if let Some(r)=folder_rect{clickable.max.x=r.min.x.max(clickable.min.x);}
+                let mut clickable=response.rect;if let Some(r)=folder_rect{clickable.max.x=r.min.x.max(clickable.min.x);}if let Some(r)=avatar_rect{clickable.min.x=r.max.x.min(clickable.max.x);}
+                if avatar_clicked{self.device_icon_target=Some(k.clone());}
                 let click=ui.interact(clickable,egui::Id::new(("device", &k)),egui::Sense::click());
                 #[cfg(target_os="android")]
                 {
@@ -656,7 +659,7 @@ impl Easy {
                 if selected||click.hovered(){ui.painter().rect_stroke(response.rect,15.0,egui::Stroke::new(1.0,accent(self.dark)),egui::StrokeKind::Inside);}
                 if click.secondary_clicked(){self.context_target=Some(ContextTarget::Chat(k.clone()));}
                 if folder_clicked{self.group_selected=None;self.open_gallery(Some(k.clone()),true);}
-                if click.clicked()&&!click.secondary_clicked(){self.gallery=false;self.group_selected=None;self.selected=Some(k);self.chat_search.clear();self.show_files=false;self.chat_menu=false;self.chat_filter_open=false;self.draft.clear();}
+                if click.clicked()&&!click.secondary_clicked(){self.message_picks.clear();self.file_picks.clear();self.gallery=false;self.group_selected=None;self.selected=Some(k);self.chat_search.clear();self.show_files=false;self.chat_menu=false;self.chat_filter_open=false;self.draft.clear();}
                 ui.add_space(3.0);
             }
         });
@@ -777,7 +780,7 @@ impl Easy {
             }
         }
     }
-    fn open_gallery(&mut self,peer:Option<String>,from_home:bool){self.gallery=true;self.gallery_peer=peer;self.gallery_from_home=from_home;self.gallery_search.clear();self.gallery_kind=None;self.gallery_page=0;}
+    fn open_gallery(&mut self,peer:Option<String>,from_home:bool){self.message_picks.clear();self.file_picks.clear();self.gallery=true;self.gallery_peer=peer;self.gallery_from_home=from_home;self.gallery_search.clear();self.gallery_kind=None;self.gallery_page=0;}
     fn gallery_ui(&mut self, ui:&mut egui::Ui) {
         if !self.gallery { return; }
         let ctx=ui.ctx().clone();
@@ -799,8 +802,8 @@ impl Easy {
             if ui.selectable_label(!self.gallery_tiles,"☰ Список").clicked(){self.gallery_tiles=false;}
         });
         if scope!=self.gallery_peer{self.open_gallery(scope.clone(),false);}
-        if go_chat{self.gallery=false;self.selected=scope;self.draft.clear();self.chat_search.clear();self.chat_menu=false;self.thumbs.clear();return;}
-        if close{self.gallery=false;if self.gallery_from_home{self.selected=None;}self.thumbs.clear();return;}
+        if go_chat{self.gallery=false;self.file_picks.clear();self.selected=scope;self.draft.clear();self.chat_search.clear();self.chat_menu=false;self.thumbs.clear();return;}
+        if close{self.gallery=false;self.file_picks.clear();if self.gallery_from_home{self.selected=None;}self.thumbs.clear();return;}
         #[cfg(not(target_os="android"))]
         {
             ui.horizontal_wrapped(|ui|{
@@ -848,10 +851,28 @@ impl Easy {
                 ui.label(format!("{} файлов · {} / {}", rows.len(), self.gallery_page+1, pages));
                 if ui.add_enabled(self.gallery_page+1 < pages, egui::Button::new("›")).clicked() { self.gallery_page += 1; }
             });
+            self.file_picks.retain(|p|rows.iter().any(|r|&r.3==p));
+            if !self.file_picks.is_empty(){
+                let mut clear=false;let mut copy=false;let mut delete=false;
+                ui.horizontal_wrapped(|ui|{
+                    if ui.button("×").on_hover_text("Снять выделение").clicked(){clear=true;}
+                    ui.label(format!("Выбрано: {}",self.file_picks.len()));
+                    if ui.button("Копировать имена").clicked(){copy=true;}
+                    if ui.button("Удалить").clicked(){delete=true;}
+                    if self.file_picks.len()==1{if let Some(row)=rows.iter().find(|r|self.file_picks.contains(&r.3)){
+                        if ui.button("Открыть").clicked(){action=Some((row.2.clone(),row.3.clone(),if row.5==Kind::Photo{0}else if matches!(row.5,Kind::Audio|Kind::Video){1}else{4}));clear=true;}
+                        if ui.button("Папка").clicked(){action=Some((row.2.clone(),row.3.clone(),2));clear=true;}
+                    }}
+                });
+                if copy{ctx.copy_text(self.file_picks.iter().filter_map(|p|p.file_name().and_then(|n|n.to_str())).collect::<Vec<_>>().join("\n"));clear=true;}
+                if delete{self.confirm_delete=Some(LocalAction::Batch(vec![],self.file_picks.iter().cloned().collect()));clear=true;}
+                if clear{self.file_picks.clear();}
+            }
             let start = self.gallery_page * 12;
             let visible = &rows[start.min(rows.len())..(start+12).min(rows.len())];
             self.thumbs.retain(|p,_| visible.iter().any(|r| &r.3 == p));
-            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
+            let mut clicked_file=false;
+            let shown=egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
                 let cols=if self.gallery_tiles{((ui.available_width()/165.0).floor() as usize).clamp(1,6)}else{1};
                 let cell=((ui.available_width()-(cols.saturating_sub(1) as f32)*8.0)/cols as f32).max(90.0);
                 for chunk in visible.chunks(cols){
@@ -860,35 +881,35 @@ impl Easy {
                         for (_,peer,name,path,len,kind,mine) in chunk{
                             ui.allocate_ui_with_layout(egui::vec2(cell,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
                                 ui.set_width(cell);
-                                egui::Frame::group(ui.style()).corner_radius(10).show(ui,|ui|{
+                                let picked=self.file_picks.contains(path);
+                                let card=egui::Frame::group(ui.style()).corner_radius(10).stroke(if picked{egui::Stroke::new(2.0,accent(self.dark))}else{ui.visuals().widgets.noninteractive.bg_stroke}).show(ui,|ui|{
                                     let avail=(cell-16.0).max(60.0);ui.set_width(avail);ui.set_max_width(avail);
                                     let tiles=self.gallery_tiles;
                                     let render=|ui:&mut egui::Ui,cache:&mut HashMap<PathBuf,Option<egui::TextureHandle>>,action:&mut Option<(String,PathBuf,u8)>|{
                                         let size=if tiles{egui::vec2(avail,92.0)}else{egui::vec2(64.0,54.0)};
                                         if *kind==Kind::Photo{
                                             let texture=cache.entry(path.clone()).or_insert_with(||media::image(path,160).ok().map(|img|ctx.load_texture(format!("file-thumb-{}",path.display()),egui::ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw()),egui::TextureOptions::LINEAR)));
-                                            if let Some(t)=texture{let v=t.size_vec2();let factor=(size.x/v.x).min(size.y/v.y);if ui.add(egui::Image::new((t.id(),v*factor)).sense(egui::Sense::click())).clicked(){*action=Some((name.clone(),path.clone(),0));}}
+                                            if let Some(t)=texture{let v=t.size_vec2();let factor=(size.x/v.x).min(size.y/v.y);ui.image((t.id(),v*factor));}
                                             else{ui.add_sized(size,egui::Label::new("Фото"));}
                                         }else{ui.add_sized(size,egui::Label::new(RichText::new(kind.label()).size(14.0)));}
                                     };
                                     let details=|ui:&mut egui::Ui,action:&mut Option<(String,PathBuf,u8)>|{
                                         ui.add(egui::Label::new(RichText::new(name).strong()).wrap());
                                         ui.label(RichText::new(format!("{} · {} · {}",format_file_size(*len),peer,if *mine{"Отправлено"}else{"Получено"})).small().weak());
-                                        ui.horizontal_wrapped(|ui|{
-                                            if ui.button("Открыть").clicked(){*action=Some((name.clone(),path.clone(),if *kind==Kind::Photo{0}else if matches!(kind,Kind::Audio|Kind::Video){1}else{4}));}
-                                            if ui.button("Папка").clicked(){*action=Some((name.clone(),path.clone(),2));}
-                                            if ui.button("Удалить").clicked(){*action=Some((name.clone(),path.clone(),3));}
-                                        });
+                                        if picked{ui.label(RichText::new("✓ Выбрано").small().color(accent(self.dark)));}
                                     };
                                     if tiles{render(ui,&mut self.thumbs,&mut action);details(ui,&mut action);}
                                     else{ui.horizontal_top(|ui|{render(ui,&mut self.thumbs,&mut action);let w=ui.available_width().max(40.0);ui.allocate_ui_with_layout(egui::vec2(w,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{ui.set_max_width(w);details(ui,&mut action);});});}
                                 });
+                                let hit=card.response.rect.intersect(ui.clip_rect());
+                                if ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary)&&i.pointer.interact_pos().is_some_and(|p|hit.contains(p))){clicked_file=true;if !self.file_picks.remove(path){self.file_picks.insert(path.clone());}}
                             });
                         }
                     });
                 }
                 if rows.is_empty(){ui.label("Нет файлов");}
             });
+            if !clicked_file&&ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary)&&i.pointer.interact_pos().is_some_and(|p|shown.inner_rect.contains(p))){self.file_picks.clear();}
         }
         if let Some((peer,paths))=send{self.send_files(&peer,paths);}
         if let Some((name,path,what)) = action {
@@ -1005,9 +1026,9 @@ impl Easy {
     fn conversation(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let Some(id) = self.selected.clone() else { ui.centered_and_justified(|ui| { ui.label("Выберите устройство, чтобы начать общение"); }); return; };
         ui.horizontal(|ui|{
-            if narrow&&chat_ui::icon(ui,"back",true).clicked(){self.selected=None;self.chat_menu=false;}
+            if narrow&&chat_ui::icon(ui,"back",true).clicked(){self.message_picks.clear();self.selected=None;self.chat_menu=false;}
             if let Some(c)=self.chats.get(&id){
-                chat_ui::device(ui,&c.peer.who.name,38.0);
+                if chat_ui::device_with_kind(ui,self.peer_icon(&id,&c.peer.who.name),38.0).on_hover_text("Изменить иконку устройства").clicked(){self.device_icon_target=Some(id.clone());}
                 ui.vertical(|ui|{ui.label(RichText::new(&c.peer.who.name).size(17.0).strong());chat_ui::presence(ui,online(c));});
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
@@ -1023,6 +1044,7 @@ impl Easy {
                 if ui.button("Файлы").clicked(){self.open_gallery(Some(id.clone()),false);self.chat_menu=false;}
                 if ui.button("Настройки").clicked(){self.settings=true;self.chat_menu=false;}
                 if ui.button("Удалить чат").clicked(){self.confirm_delete=Some(LocalAction::Chat(id.clone()));self.chat_menu=false;}
+                if ui.button("Иконка устройства").clicked(){self.device_icon_target=Some(id.clone());self.chat_menu=false;}
                 let available=self.chats.get(&id).map(online).unwrap_or(false)&&self.net.is_some()&&!self.speed_testing;
                 if ui.add_enabled(available,egui::Button::new("Тест скорости")).clicked(){
                     if let (Some(net),Some(c))=(&self.net,self.chats.get(&id)){self.speed_testing=true;self.speed_result="Измерение…".into();net.speed_test(c.peer.clone());}
@@ -1034,6 +1056,29 @@ impl Easy {
             field!(self,ui,chat_search,"Поиск по чату",ui.available_width(),32.0,native_input::Target::ChatSearch);
         }
         if self.show_files{if ui.button("Показать все сообщения").clicked(){self.show_files=false;}}
+        #[cfg(not(target_os="android"))]
+        {
+            self.message_picks.retain(|(peer,i,key)|peer==&id&&self.chats.get(peer).and_then(|c|c.messages.get(*i)).is_some_and(|m|message_stamp(m)==*key));
+            if !self.message_picks.is_empty(){
+                let mut copy=false;let mut delete=false;let mut clear=false;let mut open_file=false;let mut retry=false;
+                let one=if self.message_picks.len()==1{self.message_picks.iter().next().and_then(|(peer,i,_)|self.chats.get(peer).and_then(|c|c.messages.get(*i))).cloned()}else{None};
+                ui.horizontal_wrapped(|ui|{
+                    if ui.button("×").on_hover_text("Снять выделение").clicked(){clear=true;}
+                    ui.label(format!("Выбрано: {}",self.message_picks.len()));
+                    if ui.button("Копировать").clicked(){copy=true;}
+                    if ui.button("Удалить").clicked(){delete=true;}
+                    if let Some(m)=&one{if matches!(m.content,Content::File{..}){if ui.button("Открыть").clicked(){open_file=true;}if m.file_error.is_some()&&ui.button("Повторить").clicked(){retry=true;}}}
+                });
+                if copy{
+                    let text=self.message_picks.iter().filter_map(|(peer,i,_)|self.chats.get(peer).and_then(|c|c.messages.get(*i)).map(|m|m.summary())).collect::<Vec<_>>().join("\n");
+                    self.copy_local(ui.ctx(),&text);clear=true;
+                }
+                if delete{self.confirm_delete=Some(LocalAction::Batch(self.message_picks.iter().cloned().collect(),vec![]));clear=true;}
+                if retry{if let Some((peer,i,_))=self.message_picks.iter().next(){if let Some(m)=self.chats.get_mut(peer).and_then(|c|c.messages.get_mut(*i)){m.file_error=None;}self.save_history();}clear=true;}
+                if open_file{if let Some(Message{content:Content::File{name,path,..},..})=one{match Kind::from_name(&name){Kind::Photo=>self.preview_image(ui.ctx(),name,path),Kind::Video|Kind::Audio=>self.play_media(name,path),_=>if let Err(e)=open_media(&path){self.status=e.to_string();}}}clear=true;}
+                if clear{self.message_picks.clear();}
+            }
+        }
         let filter = self.chat_search.trim().to_lowercase();
         let progress_space=if self.progress.contains_key(&id){24.0}else{0.0};
         #[cfg(target_os="android")]
@@ -1047,6 +1092,8 @@ impl Easy {
         let mut play_request = None;
         let mut file_request:Option<(String,PathBuf)>=None;
         let mut retry_file = None;
+        #[cfg(not(target_os="android"))]
+        let mut clicked_message=false;
         #[cfg(target_os="android")]
         let mut selection=self.inline_selection.take().filter(|(peer,_)|peer==&id).map(|(_,s)|s);
         #[cfg(target_os="android")]
@@ -1073,7 +1120,8 @@ impl Easy {
                     let padding=if media{0.0}else{7.0};
                     let max=(row_width*0.78).min(420.0).max(1.0);
                     let inner_max=(max-padding*2.0).max(1.0);
-                    let fill=if mine{chat_ui::outgoing(self.dark)}else if self.dark{Color32::from_rgb(82,88,81)}else{Color32::from_rgb(238,232,220)};
+                    let pick=(id.clone(),index,message_stamp(message));let chosen=self.message_picks.contains(&pick);
+                    let fill=if chosen{if self.dark{Color32::from_rgb(65,100,74)}else{Color32::from_rgb(204,230,174)}}else if mine{chat_ui::outgoing(self.dark)}else if self.dark{Color32::from_rgb(82,88,81)}else{Color32::from_rgb(238,232,220)};
                     let ink=if media{if self.dark{Color32::from_rgb(222,222,225)}else{Color32::from_rgb(75,75,78)}}else if mine{chat_ui::outgoing_ink(self.dark)}else if self.dark{Color32::from_rgb(237,240,245)}else{Color32::from_rgb(28,34,43)};
                     let time=chat_ui::time_label(message.time);
                     let time_width=ui.painter().layout_no_wrap(time.clone(),egui::FontId::proportional(10.0),ink).size().x+if mine{22.0}else{0.0};
@@ -1100,7 +1148,7 @@ impl Easy {
                         let ui=&mut row_ui;
                         #[cfg(target_os="android")]
                         let mut text_layout:Option<(std::sync::Arc<egui::Galley>,egui::Pos2)>=None;
-                        let card=egui::Frame::new().fill(if media{Color32::TRANSPARENT}else{fill}).corner_radius(12).inner_margin(if media{0}else{7}).show(ui,|ui|{
+                        let card=egui::Frame::new().fill(if media&&!chosen{Color32::TRANSPARENT}else{fill}).stroke(if chosen{egui::Stroke::new(1.0,accent(self.dark))}else{egui::Stroke::NONE}).corner_radius(12).inner_margin(if media{0}else{7}).show(ui,|ui|{
                             ui.set_width(content_width);
                             ui.set_max_width(content_width);
                             ui.spacing_mut().item_spacing=egui::vec2(4.0,2.0);
@@ -1154,6 +1202,13 @@ impl Easy {
                             media_clicked
                         });
                         let click=ui.interact(card.response.rect.intersect(ui.clip_rect()),egui::Id::new(("message-v2",&id,index)),egui::Sense::click());
+                        #[cfg(not(target_os="android"))]
+                        {
+                            let inside=ui.input(|i|i.pointer.interact_pos().is_some_and(|p|click.rect.contains(p)));
+                            let tapped=inside&&ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary));
+                            if tapped||click.secondary_clicked()||card.inner.1{clicked_message=true;if !self.message_picks.remove(&pick){self.message_picks.insert(pick);}}
+                        }
+                        #[cfg(target_os="android")]
                         if click.secondary_clicked()||card.inner.1{
                             #[cfg(target_os="android")]
                             if let (Content::Text(text),Some((galley,origin)))=(&message.content,&text_layout){
@@ -1203,7 +1258,7 @@ impl Easy {
             }
         }
         #[cfg(not(target_os="android"))]
-        let _=shown;
+        if !clicked_message&&ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary)&&i.pointer.interact_pos().is_some_and(|p|shown.inner_rect.contains(p))){self.message_picks.clear();}
         #[cfg(target_os="android")]
         {
             if let Some(s)=&mut selection{
@@ -1514,6 +1569,21 @@ impl eframe::App for Easy {
             if !open||action.is_some()||copy.is_some(){self.context_target=None;}
             if let Some(text)=copy{self.copy_local(ctx,&text);}
             if let Some(a)=action{self.confirm_delete=Some(a);}
+        }
+        if let Some(peer)=self.device_icon_target.clone(){
+            let mut open=true;let mut change=None;
+            egui::Window::new("Иконка устройства").open(&mut open).constrain_to(safe).collapsible(false).resizable(false).show(ctx,|ui|{
+                if let Some(c)=self.chats.get(&peer){ui.label(&c.peer.who.name);}
+                if ui.selectable_label(!self.device_icons.contains_key(&peer),"Автоматически").clicked(){change=Some(None);}
+                for (kind,name) in [(0,"Телефон"),(1,"Компьютер"),(2,"Планшет"),(3,"Ноутбук")]{
+                    ui.horizontal(|ui|{
+                        let icon=chat_ui::device_with_kind(ui,kind,32.0);
+                        if icon.clicked()||ui.selectable_label(self.device_icons.get(&peer)==Some(&kind),name).clicked(){change=Some(Some(kind));}
+                    });
+                }
+            });
+            if let Some(value)=change{self.set_peer_icon(&peer,value);open=false;}
+            if !open{self.device_icon_target=None;}
         }
         if let Some(action)=self.confirm_delete.clone(){
             let mut open=true;let mut confirmed=false;

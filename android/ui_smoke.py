@@ -20,6 +20,10 @@ assert msg.get("class")=="android.widget.TextView",msg.attrib
 tap(msg)
 find(lambda n:n.get("content-desc")=="Копировать выбранное")
 tap(find(lambda n:n.get("content-desc")=="Снять выделение"))
+# Tap the device avatar and choose a tablet override.
+tap(find(lambda n:n.get("content-desc")=="Изменить иконку Easy CI"))
+tap(find(lambda n:n.get("text")=="Планшет"))
+find(lambda n:n.get("content-desc")=="Изменить иконку Easy CI")
 x,y,X,Y=bounds(msg)
 assert X-x>=45 and Y-y>=15, msg.attrib
 long=find(lambda n:n.get("text","").startswith("A longer message") and n.get("class")=="android.widget.TextView")

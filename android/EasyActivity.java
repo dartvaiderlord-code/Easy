@@ -201,17 +201,20 @@ public final class EasyActivity extends Activity {
     public void easyCopyText(String text){runOnUiThread(()->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("Easy",text));});}
     private String pickKey(JSONObject row){return row.optString("peer")+":"+row.optInt("index")+":"+row.optString("stamp");}
     private final class PickBox extends LinearLayout{
-        final JSONObject item;final int baseColor;final int radius;
+        final JSONObject item;final int baseColor;final int radius;boolean painted=false,lastPicked=false;
         PickBox(JSONObject row,int base,int r){super(EasyActivity.this);item=row;baseColor=base;radius=r;paintPick();}
         void paintPick(){
             boolean on=picked.containsKey(pickKey(item));
+            if(painted&&on==lastPicked)return;painted=true;lastPicked=on;
+            int left=getPaddingLeft(),top=getPaddingTop(),right=getPaddingRight(),bottom=getPaddingBottom();
             GradientDrawable drawable=rounded(on?(composerDark?0xff41644a:0xffe0efc9):baseColor,radius);
             if(on)drawable.setStroke(dp(2),accent());
-            setBackground(drawable);setSelected(on);
+            setBackground(drawable);setPadding(left,top,right,bottom);setSelected(on);
         }
     }
+    private boolean containsScreen(View view,int x,int y){int[] p=new int[2];view.getLocationOnScreen(p);return view.isShown()&&x>=p[0]&&x<p[0]+view.getWidth()&&y>=p[1]&&y<p[1]+view.getHeight();}
     private boolean hitPick(View view,int x,int y){
-        if(view instanceof PickBox){android.graphics.Rect rect=new android.graphics.Rect();return view.getGlobalVisibleRect(rect)&&rect.contains(x,y);}
+        if(view instanceof PickBox)return containsScreen(view,x,y);
         if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++)if(hitPick(group.getChildAt(i),x,y))return true;}
         return false;
     }
@@ -224,8 +227,7 @@ public final class EasyActivity extends Activity {
         if(event.getActionMasked()==MotionEvent.ACTION_DOWN){
             touchX=x;touchY=y;touchStart=event.getEventTime();blankDown=false;
             if(list!=null&&(!picked.isEmpty()||textSelectionMode!=null)){
-                android.graphics.Rect rect=new android.graphics.Rect();
-                blankDown=list.getGlobalVisibleRect(rect)&&rect.contains(x,y)&&!hitPick(list,x,y);
+                blankDown=containsScreen(list,x,y)&&!hitPick(list,x,y);
             }
         }
         boolean clear=event.getActionMasked()==MotionEvent.ACTION_UP&&blankDown&&Math.hypot(x-touchX,y-touchY)<dp(10)&&event.getEventTime()-touchStart<500;

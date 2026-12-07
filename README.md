@@ -85,3 +85,6 @@ The Android front end is now a standard Java Activity with native ListView, sele
 
 ## 0.12: chat and file manager
 Android and desktop now have a separate file-manager view with per-peer folders, list/grid layout and sending files. Android previews selected attachments before sending; desktop accepts file picker and drag-and-drop. The file manager uses the same durable history and transfer queue as chat.
+
+## 0.12.1
+Tap messages or file cards to select multiple items. The action toolbar replaces per-item menus; copy text or filenames, open/save a single file, or confirm local deletion. Tap blank space to clear selection. Long-press message text on Android for standard Android text selection. Device icons can be changed by tapping the avatar; overrides are stored locally by peer ID, not display name.
