@@ -624,9 +624,9 @@ public final class EasyActivity extends Activity {
     private void reportPreparation(String request,String name,int progress){runOnUiThread(()->{if(!destroyed&&pickerPreparing&&request.equals(token)){preparationName=name;preparationPercent=progress;updatePreparation();}});}
     private void finishPreparation(){pickerPreparing=false;preparationName="";preparationPercent=-1;updatePreparation();}
     private long documentSize(Uri uri){try(Cursor cursor=getContentResolver().query(uri,new String[]{OpenableColumns.SIZE},null,null,null)){if(cursor!=null&&cursor.moveToFirst()&&!cursor.isNull(0))return cursor.getLong(0);}catch(Exception ignored){}return -1;}
-    private void copyForPicker(String request,Uri uri,String name,InputStream in,OutputStream out)throws IOException{
+    private void copyForPicker(String request,String name,long expected,boolean gif,InputStream in,OutputStream out)throws IOException{
         if(in==null||out==null)throw new IOException("Unable to open document");
-        long expected=documentSize(uri),total=0,last=0;boolean gif=name.toLowerCase(java.util.Locale.ROOT).endsWith(".gif")||"image/gif".equalsIgnoreCase(getContentResolver().getType(uri));
+        long total=0,last=0;
         boolean large=!gif&&expected>=LARGE_IMPORT;
         reportPreparation(request,large?name:"",large?0:-1);
         byte[] buffer=new byte[256*1024];
@@ -987,8 +987,11 @@ public final class EasyActivity extends Activity {
                         if (!folder.mkdirs()) throw new IOException("Cannot create import folder");
                         File dest = new File(folder, name);
                         created.add(dest);
+                        long expected=documentSize(uri);
+                        boolean gif=name.toLowerCase(java.util.Locale.ROOT).endsWith(".gif")||"image/gif".equalsIgnoreCase(getContentResolver().getType(uri));
+                        reportPreparation(request,!gif&&expected>=LARGE_IMPORT?name:"",!gif&&expected>=LARGE_IMPORT?0:-1);
                         try (InputStream in = getContentResolver().openInputStream(uri);
-                             OutputStream out = new FileOutputStream(dest)) { copyForPicker(request,uri,name,in,out); }
+                             OutputStream out = new FileOutputStream(dest)) { copyForPicker(request,name,expected,gif,in,out); }
                         files.put(dest.getAbsolutePath());
                     }
                 } else {

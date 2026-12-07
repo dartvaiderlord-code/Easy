@@ -21,7 +21,7 @@ impl Tray {
             let mut registered=false;
             while let Ok((sender,body))=rx.recv(){
                 if !registered{registered=register_notifications().is_ok();}
-                if registered{if let Err(e)=winrt_notification::Toast::new("Easy.Local").title(&sender).text1(&body).show(){eprintln!("Дружок notifications: {e}");}}
+                if registered{if let Err(e)=tauri_winrt_notification::Toast::new("Easy.Local").title(&sender).text1(&body).show(){eprintln!("Дружок notifications: {e}");}}
             }
         });
         Ok(Self { _icon: icon, open, quit, notifications })

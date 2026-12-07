@@ -10,8 +10,9 @@ import org.json.*;
 public final class EasyService extends Service {
     private static final String RUN="easy_background", MSG="easy_messages";
     private static final LinkedHashSet<String> notified=new LinkedHashSet<>();
-    private final Handler handler=new Handler(Looper.getMainLooper());
-    private boolean running;
+    private HandlerThread scanThread;
+    private Handler handler;
+    private volatile boolean running;
     private PowerManager.WakeLock wake;
     public static boolean enabled(Context context){return context.getSharedPreferences("native-ui",Context.MODE_PRIVATE).getBoolean("notifications",true);}
     public static void channels(Context context){
@@ -48,7 +49,7 @@ public final class EasyService extends Service {
             if(!EasyActivity.visible){
                 File[] files=new File(getFilesDir(),"inbox").listFiles((d,n)->n.endsWith(".json"));
                 if(files!=null){
-                    Arrays.sort(files,Comparator.comparingLong(File::lastModified));
+                    Arrays.sort(files,(a,b)->Long.compare(a.lastModified(),b.lastModified()));
                     for(File file:files){
                         synchronized(EasyService.class){if(notified.contains(file.getName()))continue;}
                         try{
@@ -65,7 +66,7 @@ public final class EasyService extends Service {
                     }
                 }
             }
-            handler.postDelayed(this,2000);
+            if(running&&handler!=null)handler.postDelayed(this,2000);
         }
     };
     @Override public void onCreate(){super.onCreate();channels(this);}
@@ -76,9 +77,10 @@ public final class EasyService extends Service {
         startForeground(81,n);
         PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
         wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Easy:receive");wake.acquire(60*60*1000L);
+        scanThread=new HandlerThread("Easy-inbox-notifications");scanThread.start();handler=new Handler(scanThread.getLooper());
         running=true;handler.post(scan);return START_NOT_STICKY;
     }
-    @Override public void onDestroy(){running=false;handler.removeCallbacksAndMessages(null);if(wake!=null&&wake.isHeld())wake.release();stopForeground(true);super.onDestroy();}
+    @Override public void onDestroy(){running=false;if(handler!=null)handler.removeCallbacksAndMessages(null);if(scanThread!=null)scanThread.quitSafely();if(wake!=null&&wake.isHeld())wake.release();stopForeground(true);super.onDestroy();}
     @Override public void onTaskRemoved(Intent root){stopSelf();super.onTaskRemoved(root);}
     @Override public IBinder onBind(Intent intent){return null;}
 }

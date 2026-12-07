@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - run: cargo test --lib
+      - run: cargo test --lib -- --test-threads=1 --nocapture
       - run: cargo build --release --bin easy
       - uses: actions/upload-artifact@v4
         with:

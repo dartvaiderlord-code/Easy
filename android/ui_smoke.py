@@ -10,7 +10,7 @@ def find(test,tries=15):
         for n in nodes():
             if test(n):return n
         time.sleep(1)
-    raise RuntimeError("Missing native widget")
+    raise RuntimeError("Missing native widget; last visible nodes: "+str([(n.get("text"),n.get("content-desc"),n.get("class")) for n in nodes()]))
 def tap(n):
     x,y,X,Y=bounds(n);adb("shell","input","tap",str((x+X)//2),str((y+Y)//2))
 tap(find(lambda n:n.get("content-desc")=="Чат Easy CI" or n.get("text")=="Easy CI"))
