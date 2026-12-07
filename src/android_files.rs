@@ -53,7 +53,7 @@ pub fn video_thumb(app:&AndroidApp,path:&std::path::Path,out:&std::path::Path)->
 
 #[derive(serde::Deserialize,Default)]
 #[serde(default)]
-pub struct ComposerState {pub key:String,pub text:String,pub send:bool,pub top:i32,pub bottom:i32,pub height:i32,#[serde(rename="composerHeight")] pub composer_height:i32,#[serde(rename="surfaceWidth")] pub surface_width:i32,#[serde(rename="composerY")] pub composer_y:Option<i32>,pub ime:bool,pub open:bool,pub pick:bool,pub voice:bool,pub attachments:Vec<PathBuf>,pub staged:usize}
+pub struct ComposerState {pub key:String,pub text:String,pub send:bool,pub top:i32,pub bottom:i32,pub height:i32,#[serde(rename="composerHeight")] pub composer_height:i32,#[serde(rename="surfaceWidth")] pub surface_width:i32,#[serde(rename="displayWidth")] pub display_width:i32,#[serde(rename="displayHeight")] pub display_height:i32,#[serde(rename="surfaceY")] pub surface_y:i32,#[serde(rename="composerY")] pub composer_y:Option<i32>,pub ime:bool,pub open:bool,pub pick:bool,pub voice:bool,pub attachments:Vec<PathBuf>,pub staged:usize}
 pub fn composer_read(app:&AndroidApp)->Result<ComposerState,String>{
     (||->Result<ComposerState,Box<dyn std::error::Error>>{
         let vm=unsafe{JavaVM::from_raw(app.vm_as_ptr().cast())}?;
@@ -77,3 +77,5 @@ pub fn open_photo(app:&AndroidApp,name:&str,path:&std::path::Path)->Result<(),St
 pub fn composer_submit(app:&AndroidApp,key:&str)->Result<(),String>{call(app,"easyComposerSubmit",&[key])}
 
 pub fn copy_text(app:&AndroidApp,text:&str)->Result<(),String>{call(app,"easyCopyText",&[text])}
+
+pub fn select_text(app:&AndroidApp,text:&str)->Result<(),String>{call(app,"easySelectText",&[text])}

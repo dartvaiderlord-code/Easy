@@ -9,7 +9,7 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let v=if !enabled {&ui.visuals().widgets.noninteractive} else {ui.style().interact(&response)};
     let p=ui.painter();
     let dark=ui.visuals().dark_mode;
-    let bg=if name=="send" {send_fill(dark)} else if response.hovered() {if dark {Color32::from_rgb(75,75,79)} else {Color32::from_rgb(225,229,234)}} else if dark {Color32::from_rgb(60,60,64)} else {Color32::from_rgb(237,239,243)};
+    let bg=if name=="send" {send_fill(dark)} else if response.hovered() {if dark {Color32::from_rgb(101,108,99)} else {Color32::from_rgb(226,219,203)}} else if dark {Color32::from_rgb(83,89,82)} else {Color32::from_rgb(239,234,222)};
     p.circle_filled(rect.center(),19.0,bg);
     let color=if name=="send" {outgoing_ink(dark)} else if dark {Color32::from_rgb(230,234,240)} else {v.fg_stroke.color};
     let c=rect.center();

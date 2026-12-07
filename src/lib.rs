@@ -586,7 +586,7 @@ impl Easy {
             for k in keys{
                 let c=&self.chats[&k];let connected=online(c);let selected=self.selected.as_ref()==Some(&k);
                 let subtitle:String=c.messages.last().map(|m|m.summary().chars().take(38).collect()).unwrap_or_default();
-                let color=if selected {if self.dark{Color32::from_rgb(44,68,49)}else{Color32::from_rgb(225,242,203)}} else if self.dark{Color32::from_rgb(48,48,51)}else{Color32::from_rgb(240,242,245)};
+                let color=if selected {if self.dark{Color32::from_rgb(55,100,61)}else{Color32::from_rgb(225,242,203)}} else if self.dark{Color32::from_rgb(65,70,64)}else{Color32::from_rgb(244,239,229)};
                 let frame=egui::Frame::new().fill(color).corner_radius(15).inner_margin(10);
                 let response=frame.show(ui,|ui|{
                     ui.set_min_width((ui.available_width()-2.0).max(0.0));
@@ -945,9 +945,11 @@ impl Easy {
         let mut play_request = None;
         let mut file_request:Option<(String,PathBuf)>=None;
         let mut retry_file = None;
-        let scroll=egui::ScrollArea::vertical().drag_to_scroll(true).id_salt(("bounded-chat-v2",&id)).max_height(room).min_scrolled_height(room).auto_shrink([false,false]).stick_to_bottom(true);
+        #[cfg(target_os="android")]
+        let mut select_text:Option<String>=None;
+        let scroll=egui::ScrollArea::vertical().drag_to_scroll(true).id_salt(("bounded-chat-v3",&id)).max_height(room).min_scrolled_height(0.0).auto_shrink([false,false]).stick_to_bottom(true);
         let shown=scroll.show(ui, |ui| {
-            let row_width=ui.available_width().min(chat_width).max(1.0);
+            let row_width=ui.available_width().min(chat_width).min(ui.clip_rect().right()-ui.max_rect().left()-4.0).max(1.0);
             ui.set_width(row_width);
             if let Some(c)=self.chats.get(&id){
                 if c.messages.is_empty(){ui.label(RichText::new("Начните диалог").weak());}
@@ -959,7 +961,7 @@ impl Easy {
                     let padding=if media{0.0}else{7.0};
                     let max=(row_width*0.78).min(420.0).max(1.0);
                     let inner_max=(max-padding*2.0).max(1.0);
-                    let fill=if mine{chat_ui::outgoing(self.dark)}else if self.dark{Color32::from_rgb(67,67,71)}else{Color32::from_rgb(234,237,242)};
+                    let fill=if mine{chat_ui::outgoing(self.dark)}else if self.dark{Color32::from_rgb(82,88,81)}else{Color32::from_rgb(238,232,220)};
                     let ink=if media{if self.dark{Color32::from_rgb(222,222,225)}else{Color32::from_rgb(75,75,78)}}else if mine{chat_ui::outgoing_ink(self.dark)}else if self.dark{Color32::from_rgb(237,240,245)}else{Color32::from_rgb(28,34,43)};
                     let time=chat_ui::time_label(message.time);
                     let time_width=ui.painter().layout_no_wrap(time.clone(),egui::FontId::proportional(10.0),ink).size().x+if mine{22.0}else{0.0};
@@ -977,9 +979,13 @@ impl Easy {
                     };
                     let content_width=content_width.max(1.0);
                     let outer=(content_width+padding*2.0).min(row_width);
-                    let row=ui.horizontal(|ui|{
-                        ui.spacing_mut().item_spacing.x=0.0;
-                        if mine{ui.add_space((row_width-outer).max(0.0));}
+                    let row_start=ui.cursor().min;
+                    let x=if mine{row_start.x+(row_width-outer).max(0.0)}else{row_start.x};
+                    let rect=egui::Rect::from_min_size(egui::pos2(x,row_start.y),egui::vec2(outer,0.0));
+                    let mut row_ui=ui.new_child(egui::UiBuilder::new().id_salt(("bubble-v3",index)).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+                    row_ui.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(egui::pos2(x,ui.clip_rect().top()),egui::pos2(x+outer,ui.clip_rect().bottom()))));
+                    let row_height={
+                        let ui=&mut row_ui;
                         let card=egui::Frame::new().fill(if media{Color32::TRANSPARENT}else{fill}).corner_radius(12).inner_margin(if media{0}else{7}).show(ui,|ui|{
                             ui.set_width(content_width);
                             ui.set_max_width(content_width);
@@ -997,13 +1003,11 @@ impl Easy {
                                     let galley=ui.painter().layout_job(job);
                                     if one_line{
                                         ui.horizontal(|ui|{
-                                            let (r,_)=ui.allocate_exact_size(galley.size(),egui::Sense::hover());
-                                            ui.painter().galley(r.min,galley,ink);
+                                            ui.add(egui::Label::new(galley).selectable(!cfg!(target_os="android")));
                                             time_row(ui);
                                         });
                                     }else{
-                                        let (r,_)=ui.allocate_exact_size(galley.size(),egui::Sense::hover());
-                                        ui.painter().galley(r.min,galley,ink);
+                                        ui.add(egui::Label::new(galley).selectable(!cfg!(target_os="android")));
                                     }
                                 },
                                 Content::File{name,path,len}=>{
@@ -1033,7 +1037,11 @@ impl Easy {
                         });
                         let click=ui.interact(card.response.rect.intersect(ui.clip_rect()),egui::Id::new(("message-v2",&id,index)),egui::Sense::click());
                         if click.secondary_clicked()||card.inner.1{
-                            self.context_target=Some(ContextTarget::Message(id.clone(),index));
+                            #[cfg(target_os="android")]
+                            if let Content::Text(text)=&message.content{select_text=Some(text.clone());}
+                            else{self.context_target=Some(ContextTarget::Message(id.clone(),index));}
+                            #[cfg(not(target_os="android"))]
+                            {self.context_target=Some(ContextTarget::Message(id.clone(),index));}
                         }else if click.clicked()||card.inner.0{
                             if let Content::File{name,path,..}=&message.content{
                                 let kind=Kind::from_name(name);
@@ -1041,10 +1049,11 @@ impl Easy {
                                 else if kind==Kind::Photo{preview_request=Some((name.clone(),path.clone()));}
                                 else if matches!(kind,Kind::Video|Kind::Audio){play_request=Some((name.clone(),path.clone()));}
                                 else{file_request=Some((name.clone(),path.clone()));}
-                            }
+                            }else if cfg!(target_os="android"){self.context_target=Some(ContextTarget::Message(id.clone(),index));}
                         }
-                    });
-                    let _=row;
+                        card.response.rect.height()
+                    };
+                    ui.advance_cursor_after_rect(egui::Rect::from_min_size(row_start,egui::vec2(row_width,row_height)));
                     ui.add_space(2.0);
                 }
             }
@@ -1067,6 +1076,8 @@ impl Easy {
         }
         #[cfg(not(target_os="android"))]
         let _=shown;
+        #[cfg(target_os="android")]
+        if let Some(text)=select_text{if let Some(app)=&self.android_app{if let Err(e)=android_files::select_text(app,&text){self.status=e;}}}
         if let Some(mid)=retry_file {
             if let Some(m)=self.chats.get_mut(&id).and_then(|c|c.messages.iter_mut().find(|m|m.id.as_deref()==Some(mid.as_str()))) {m.file_error=None;}
             self.save_history();
@@ -1129,10 +1140,14 @@ impl eframe::App for Easy {
                 if let Ok(state)=android_files::composer_read(app){
                     self.composer_bottom=state.bottom;
                     self.composer_top=state.top;self.composer_surface_height=state.height;
-                    let scale=if state.surface_width>0{state.surface_width as f32/ctx.screen_rect().width().max(1.0)}else{ctx.pixels_per_point().max(0.1)};
+                    let viewport=ctx.screen_rect();
+                    let width=if state.display_width>0{state.display_width}else{state.surface_width};
+                    let scale=if width>0{width as f32/viewport.width().max(1.0)}else{ctx.pixels_per_point().max(0.1)};
+                    let origin=if state.display_height>0&&(viewport.height()*scale-state.display_height as f32).abs()<16.0{0.0}
+                        else if (viewport.height()*scale-state.height as f32).abs()<16.0{state.surface_y.max(0) as f32}else{0.0};
                     if state.composer_height>0 {self.composer_height=(state.composer_height as f32/scale).max(32.0);}
-                    self.composer_y=state.composer_y.filter(|y|*y>=0&&state.open).map(|y|y as f32/scale);
-                    if state.ime&&!self.composer_ime{self.composer_reveal=true;}
+                    self.composer_y=state.composer_y.filter(|y|*y>=0&&state.open).map(|y|((y as f32-origin)/scale).clamp(0.0,viewport.height()));
+                    if state.ime!=self.composer_ime{self.composer_reveal=true;}
                     self.composer_ime=state.ime;
                     self.composer_open=state.open;self.composer_staged=state.staged;
                     let pick=state.pick&&self.selected.as_ref()==Some(&state.key);
@@ -1175,7 +1190,7 @@ impl eframe::App for Easy {
             let bottom=chat_bottom_inset(safe.height(),top,nav,self.composer_height,self.composer_y,chat);
             let frame=egui::Frame::new().fill(ctx.style().visuals.panel_fill);
             egui::TopBottomPanel::top("android_status_inset_v2").show_separator_line(false).exact_height(top).frame(frame).show(ctx,|_|{});
-            if bottom>0.0{egui::TopBottomPanel::bottom("android_content_end_v2").show_separator_line(false).exact_height(bottom).frame(frame).show(ctx,|_|{});}
+            // Only the explicit content rectangle below reserves the IME area.
             if chat{
                 let y=safe.max.y-bottom;
                 self.composer_rect=Some(egui::Rect::from_min_size(egui::pos2(safe.min.x,y),egui::vec2(safe.width(),self.composer_height)));
@@ -1204,6 +1219,16 @@ impl eframe::App for Easy {
             egui::SidePanel::left("devices").default_width(300.0).min_width(210.0).show(ctx, |ui| self.list(ui));
         }
         egui::CentralPanel::default().show(ctx, |ui| {
+            #[cfg(target_os="android")]
+            {
+                let mut rect=ui.available_rect_before_wrap().intersect(safe);
+                rect.max.y=(safe.max.y-2.0).max(rect.min.y+1.0);
+                rect.max.x=(rect.max.x-2.0).max(rect.min.x+1.0);
+                let mut child=ui.new_child(egui::UiBuilder::new().id_salt("physical-content-v3").max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+                child.set_clip_rect(rect);child.set_width(rect.width());
+                if narrow&&self.selected.is_none(){self.list(&mut child);}else{self.conversation(&mut child,narrow);}
+            }
+            #[cfg(not(target_os="android"))]
             if narrow && self.selected.is_none() { self.list(ui); } else { self.conversation(ui, narrow); }
         });
         // Group protocol, history and UI methods retained; group navigation hidden.
@@ -1428,8 +1453,8 @@ fn apply_theme(ctx:&egui::Context,dark:bool){
     v.panel_fill=if dark{Color32::from_rgb(46,46,49)}else{Color32::from_rgb(247,247,245)};
     v.window_fill=if dark{Color32::from_rgb(51,51,55)}else{Color32::WHITE};
     v.override_text_color=Some(if dark{Color32::from_rgb(235,238,244)}else{Color32::from_rgb(29,34,44)});
-    v.widgets.inactive.bg_fill=if dark{Color32::from_rgb(60,60,64)}else{Color32::from_rgb(234,237,242)};
-    v.widgets.hovered.bg_fill=if dark{Color32::from_rgb(53,53,57)}else{Color32::from_rgb(220,225,230)};
+    v.widgets.inactive.bg_fill=if dark{Color32::from_rgb(83,89,82)}else{Color32::from_rgb(238,232,220)};
+    v.widgets.hovered.bg_fill=if dark{Color32::from_rgb(94,103,91)}else{Color32::from_rgb(224,217,201)};
     v.widgets.noninteractive.fg_stroke.color=if dark{Color32::from_rgb(174,184,197)}else{Color32::from_rgb(89,101,115)};
     v.extreme_bg_color=v.widgets.inactive.bg_fill;
     v.selection.bg_fill=if dark{Color32::from_rgb(56,100,61)}else{Color32::from_rgb(201,232,153)};
