@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use winit::platform::android::activity::AndroidApp;
 #[derive(serde::Deserialize)]
 pub struct ResultFile { pub paths: Vec<PathBuf>, pub error: Option<String> }
-pub enum Operation { Pick(String), Export }
+pub enum Operation { Pick(String), Voice(String), Export }
 pub struct Pending { pub token: String, pub operation: Operation, pub started: std::time::Instant }
 fn call(app: &AndroidApp, method: &str, values: &[&str]) -> Result<(), String> {
     (|| -> jni::errors::Result<()> {
@@ -40,7 +40,7 @@ pub fn background(app: &AndroidApp, enabled: bool) -> Result<(), String> {
 pub fn voice(app: &AndroidApp, peer: String) -> Result<Pending, String> {
     let token = uuid::Uuid::new_v4().to_string();
     call(app, "easyVoice", &[&token])?;
-    Ok(Pending { token, operation: Operation::Pick(peer), started: std::time::Instant::now() })
+    Ok(Pending { token, operation: Operation::Voice(peer), started: std::time::Instant::now() })
 }
 pub fn play(app: &AndroidApp, name: &str, path: &std::path::Path, video: bool) -> Result<(), String> {
     call(app, "easyPlay", &[path.to_str().ok_or("Invalid path")?, name, if video { "video" } else { "audio" }])
@@ -79,3 +79,5 @@ pub fn composer_submit(app:&AndroidApp,key:&str)->Result<(),String>{call(app,"ea
 pub fn copy_text(app:&AndroidApp,text:&str)->Result<(),String>{call(app,"easyCopyText",&[text])}
 
 pub fn select_text(app:&AndroidApp,text:&str)->Result<(),String>{call(app,"easySelectText",&[text])}
+
+pub fn stage_files(app:&AndroidApp,key:&str,paths:&[PathBuf])->Result<(),String>{let json=serde_json::to_string(paths).map_err(|e|e.to_string())?;call(app,"easyStageFiles",&[key,&json])}

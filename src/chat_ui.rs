@@ -244,3 +244,71 @@ impl Kinetic {
         ctx.data_mut(|d|d.insert_temp(id,self));
     }
 }
+
+#[cfg(target_os="android")]
+#[derive(Clone,Default)]
+pub struct InlineSelection{
+    pub message:usize,pub text:String,pub start:usize,pub end:usize,
+    pub anchor:Option<Pos2>,pub handles:Option<(Pos2,Pos2)>,pub dragging:Option<bool>,
+}
+#[cfg(target_os="android")]
+impl InlineSelection{
+    pub fn word(text:&str,index:usize,at:usize)->Self{
+        let chars:Vec<char>=text.chars().collect();
+        let mut a=at.min(chars.len().saturating_sub(1));let mut b=(a+1).min(chars.len());
+        let word=|c:char|c.is_alphanumeric()||c=='_';
+        if chars.get(a).is_some_and(|c|word(*c)){
+            while a>0&&word(chars[a-1]){a-=1;}
+            while b<chars.len()&&word(chars[b]){b+=1;}
+        }
+        Self{message:index,text:text.to_owned(),start:a,end:b,..Default::default()}
+    }
+    pub fn selected_text(&self)->String{
+        let a=self.start.min(self.end);let b=self.start.max(self.end);
+        self.text.chars().skip(a).take(b-a).collect()
+    }
+    pub fn paint(&mut self,ui:&egui::Ui,galley:&egui::Galley,origin:Pos2){
+        let range=(self.start.min(self.end),self.start.max(self.end));
+        let cursor=|i:usize|galley.pos_from_ccursor(egui::text::CCursor{index:i,prefer_next_row:true}).translate(origin.to_vec2());
+        let a=cursor(self.start);let b=cursor(self.end);
+        let handles=(a.left_bottom(),b.left_bottom());
+        let (pressed,down,released,pos)=ui.input(|i|(i.pointer.primary_pressed(),i.pointer.primary_down(),i.pointer.primary_released(),i.pointer.interact_pos()));
+        if pressed{
+            if let Some(p)=pos{
+                if p.distance(handles.0)<24.0{self.dragging=Some(false);}
+                else if p.distance(handles.1)<24.0{self.dragging=Some(true);}
+            }
+        }
+        if down{
+            if let (Some(end),Some(p))=(self.dragging,pos){
+                let at=galley.cursor_from_pos(p-origin-Vec2::new(0.0,5.0)).ccursor.index;
+                if end{self.end=at;}else{self.start=at;}
+            }
+        }
+        if released{self.dragging=None;}
+        let (lo,hi)=(self.start.min(self.end),self.start.max(self.end));
+        let mut offset=0;
+        let tint=if ui.visuals().dark_mode{Color32::from_rgba_unmultiplied(130,205,129,105)}else{Color32::from_rgba_unmultiplied(56,122,67,85)};
+        for row in &galley.rows{
+            let count=row.char_count_excluding_newline();
+            let start=lo.max(offset);let end=hi.min(offset+count);
+            if start<end{
+                let r=egui::Rect::from_min_max(origin+Vec2::new(row.x_offset(start-offset),row.min_y()),origin+Vec2::new(row.x_offset(end-offset),row.max_y()));
+                ui.painter().rect_filled(r,0.0,tint);
+            }
+            offset+=row.char_count_including_newline();
+        }
+        let a=cursor(self.start);let b=cursor(self.end);
+        let color=if ui.visuals().dark_mode{Color32::from_rgb(157,222,140)}else{Color32::from_rgb(54,130,67)};
+        let p=ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("inline-select-handles"))).with_clip_rect(ui.ctx().screen_rect());
+        for rect in [a,b]{
+            if ui.clip_rect().expand(2.0).contains(rect.left_bottom()){
+                p.line_segment([rect.left_top(),rect.left_bottom()+Vec2::new(0.0,5.0)],Stroke::new(2.0,color));
+                p.circle_filled(rect.left_bottom()+Vec2::new(0.0,6.0),7.0,color);
+            }
+        }
+        self.handles=Some((a.left_bottom(),b.left_bottom()));
+        self.anchor=Some(egui::pos2((a.left()+b.left())/2.0,a.top().min(b.top())));
+        let _=range;
+    }
+}

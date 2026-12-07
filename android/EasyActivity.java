@@ -40,11 +40,15 @@ public final class EasyActivity extends NativeActivity {
     private final ArrayList<String> submittedImages=new ArrayList<>();
     private int importing=0;
     private android.widget.TextView attachmentCount;
+    private android.widget.LinearLayout attachmentStrip;
+    private android.widget.HorizontalScrollView attachmentScroll;
+    private final java.util.HashMap<String,android.graphics.Bitmap> stagedThumbs=new java.util.HashMap<>();
+    private final java.util.HashSet<String> loadingThumbs=new java.util.HashSet<>();
     private long editorGeneration=0;
     private volatile int safeTop=0,safeBottom=0,surfaceHeight=0,composerHeight=0,surfaceWidth=0,composerY=-1,displayWidth=0,displayHeight=0,surfaceY=0;
     private volatile boolean imeVisible=false;
     private int lastLoggedIme=-1;
-    private android.app.AlertDialog selectionDialog;
+
     private void applySystemTheme(){
         android.view.Window w=getWindow();
         int bg=composerDark?0xff2e2e31:0xfff7f7f5;
@@ -135,33 +139,9 @@ public final class EasyActivity extends NativeActivity {
             composerDark=nextDark;
             applySystemTheme();
             if(!key.isEmpty()&&!geometry.isEmpty())android.util.Log.i("EasyComposer","layout="+geometry+" safe="+safeTop+","+safeBottom+" height="+surfaceHeight);
-            if(key.isEmpty()||!visible||(selectionDialog!=null&&selectionDialog.isShowing())){closeComposer();return;}
+            if(key.isEmpty()||!visible){closeComposer();return;}
             synchronized(this){if(!key.equals(composerKey)){closeComposer();discardStaged();editorGeneration++;composerKey=key;composerSnapshot=initial;composerSend=false;composerPick=false;composerVoice=false;}}
             if(composerPopup==null)showComposer(key,composerSnapshot,false);
-        });
-    }
-    public void easySelectText(String text){
-        runOnUiThread(()->{
-            closeComposer();
-            android.widget.EditText field=new android.widget.EditText(this);
-            field.setText(text);field.setTextSize(17);field.setKeyListener(null);
-            field.setTextIsSelectable(true);field.setShowSoftInputOnFocus(false);
-            field.setSingleLine(false);field.setMaxLines(16);
-            int pad=(int)(16*getResources().getDisplayMetrics().density);
-            field.setPadding(pad,pad,pad,pad);
-            field.setTextColor(composerDark?0xfff0f3ef:0xff283127);
-            field.setHighlightColor(composerDark?0xff477d4d:0xffb9dc8b);
-            android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this,composerDark?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert)
-                .setTitle("Выделение текста").setView(field).setPositiveButton("Копировать",(d,w)->{
-                    int start=field.getSelectionStart(),end=field.getSelectionEnd();
-                    if(start>=0&&end>=0&&start!=end)easyCopyText(text.substring(Math.min(start,end),Math.max(start,end)));
-                    else easyCopyText(text);
-                }).setNegativeButton("Закрыть",null).create();
-            selectionDialog=dialog;
-            dialog.setOnDismissListener(d->selectionDialog=null);
-            dialog.show();
-            if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-            field.requestFocus();field.post(()->{field.selectAll();});
         });
     }
     public void easyCopyText(String text){
@@ -192,7 +172,18 @@ public final class EasyActivity extends NativeActivity {
             synchronized(this){if(!key.equals(composerKey)){discardStaged();editorGeneration++;}snapshot(key,initial);}
             final float density=getResources().getDisplayMetrics().density;
             int pad=(int)(6*density),height=(int)(52*density);
+            android.widget.LinearLayout root=new android.widget.LinearLayout(this);
+            root.setOrientation(android.widget.LinearLayout.VERTICAL);
+            root.setBackgroundColor(composerDark?0xff2e2e31:0xfff7f7f5);
+            attachmentScroll=new android.widget.HorizontalScrollView(this);
+            attachmentScroll.setHorizontalScrollBarEnabled(false);
+            attachmentStrip=new android.widget.LinearLayout(this);
+            attachmentStrip.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+            attachmentStrip.setPadding(pad,pad,0,0);
+            attachmentScroll.addView(attachmentStrip,new android.widget.FrameLayout.LayoutParams(-2,-1));
+            root.addView(attachmentScroll,new android.widget.LinearLayout.LayoutParams(-1,(int)(94*density)));
             android.widget.LinearLayout row=new android.widget.LinearLayout(this);
+            root.addView(row,new android.widget.LinearLayout.LayoutParams(-1,height));
             row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(pad,pad/2,pad,pad/2);
@@ -209,6 +200,13 @@ public final class EasyActivity extends NativeActivity {
             composer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});
             composer.setHint("Сообщение");composer.setText(initial);composer.setSelection(composer.length());
             composer.setFocusable(false);composer.setFocusableInTouchMode(false);
+            composer.setOnTouchListener((v,event)->{
+                if(event.getActionMasked()==android.view.MotionEvent.ACTION_DOWN&&!composer.hasFocus()){
+                    focusComposer();
+                    composer.setSelection(Math.max(0,Math.min(composer.length(),composer.getOffsetForPosition(event.getX(),event.getY()))));
+                }
+                return false;
+            });
             composer.setOnClickListener(v->focusComposer());
             composer.setLongClickable(true);
             composer.setOnLongClickListener(v->{
@@ -232,7 +230,6 @@ public final class EasyActivity extends NativeActivity {
             inputBox.addView(attachmentCount,new android.widget.LinearLayout.LayoutParams(-1,-2));
             inputBox.addView(composer,new android.widget.LinearLayout.LayoutParams(-1,0,1));
             row.addView(inputBox,new android.widget.LinearLayout.LayoutParams(0,height-pad,1));
-            updateAttachmentCount();
             android.view.View mic=new android.view.View(this){
                 final android.graphics.Paint p=new android.graphics.Paint(3);
                 @Override protected void onDraw(android.graphics.Canvas canvas){
@@ -262,7 +259,7 @@ public final class EasyActivity extends NativeActivity {
                     if(importing>0){android.widget.Toast.makeText(this,"Изображение загружается",android.widget.Toast.LENGTH_SHORT).show();return;}
                     composerSnapshot=edit.getText().toString();
                     if(composerSnapshot.trim().isEmpty()&&stagedImages.isEmpty())return;
-                    submittedImages.addAll(stagedImages);stagedImages.clear();composerSend=true;
+                    submittedImages.addAll(stagedImages);stagedImages.clear();stagedThumbs.clear();composerSend=true;
                 }
                 updateAttachmentCount();
             };
@@ -273,16 +270,17 @@ public final class EasyActivity extends NativeActivity {
                 public void onTextChanged(CharSequence s,int start,int before,int count){snapshot(key,s.toString());}
                 public void afterTextChanged(android.text.Editable e){}
             });
-            android.widget.PopupWindow popup=new android.widget.PopupWindow(row,-1,height,false);composerPopup=popup;
+            android.widget.PopupWindow popup=new android.widget.PopupWindow(root,-1,height,false);composerPopup=popup;
             popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
             popup.setOutsideTouchable(false);popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NOT_NEEDED);
             popup.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             if(android.os.Build.VERSION.SDK_INT>=29)popup.setTouchModal(false);
-            row.getViewTreeObserver().addOnGlobalLayoutListener(()->updateSafeArea());
-            popup.setOnDismissListener(()->{snapshot(key,edit.getText().toString());composerOpen=false;composerPopup=null;composer=null;attachmentCount=null;updateSafeArea();});
+            root.getViewTreeObserver().addOnGlobalLayoutListener(()->updateSafeArea());
+            popup.setOnDismissListener(()->{snapshot(key,edit.getText().toString());composerOpen=false;composerPopup=null;composer=null;attachmentCount=null;attachmentStrip=null;attachmentScroll=null;updateSafeArea();});
             try{
                 popup.showAtLocation(anchor,android.view.Gravity.BOTTOM|android.view.Gravity.CENTER_HORIZONTAL,0,0);
                 composerOpen=true;
+                updateAttachmentCount();
                 row.post(()->{applySystemTheme();updateSafeArea();int[] bounds=new int[2];row.getLocationOnScreen(bounds);android.util.Log.i("EasyComposer","Composer bounds="+bounds[0]+","+bounds[1]+","+row.getWidth()+","+row.getHeight());});
                 android.util.Log.i("EasyComposer","Native editor opened");
                 if(focus)focusComposer();
@@ -298,7 +296,7 @@ public final class EasyActivity extends NativeActivity {
                 if(!key.equals(composerKey)||importing>0)return;
                 if(composer!=null)composerSnapshot=composer.getText().toString();
                 if(composerSnapshot.trim().isEmpty()&&stagedImages.isEmpty())return;
-                submittedImages.addAll(stagedImages);stagedImages.clear();composerSend=true;
+                submittedImages.addAll(stagedImages);stagedImages.clear();stagedThumbs.clear();composerSend=true;
             }
             closeComposer();
         });
@@ -324,13 +322,82 @@ public final class EasyActivity extends NativeActivity {
     }
     private void discardStaged(){
         for(String path:stagedImages){File f=new File(path);f.delete();File p=f.getParentFile();if(p!=null)p.delete();}
-        stagedImages.clear();
+        stagedImages.clear();stagedThumbs.clear();
+    }
+    public void easyStageFiles(String key,String json){
+        runOnUiThread(()->{
+            try{
+                JSONArray list=new JSONArray(json);
+                for(int i=0;i<list.length();i++){
+                    String path=list.getString(i);
+                    if(!key.equals(composerKey)||stagedImages.size()>=32){
+                        File file=new File(path);file.delete();file.getParentFile().delete();
+                    }else if(!stagedImages.contains(path)){stagedImages.add(path);}
+                }
+                updateAttachmentCount();
+            }catch(Exception e){android.util.Log.w("Easy","Stage files",e);}
+        });
+    }
+    private int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
+    private void loadDraftThumb(String path){
+        if(stagedThumbs.containsKey(path)||!loadingThumbs.add(path))return;
+        new Thread(()->{
+            android.graphics.Bitmap thumb=null;
+            try{
+                android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();
+                o.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeFile(path,o);
+                if(o.outWidth>0&&o.outHeight>0){
+                    o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>220)o.inSampleSize*=2;
+                    o.inJustDecodeBounds=false;thumb=android.graphics.BitmapFactory.decodeFile(path,o);
+                }
+            }catch(Exception ignored){}
+            final android.graphics.Bitmap result=thumb;
+            runOnUiThread(()->{
+                loadingThumbs.remove(path);
+                if(stagedImages.contains(path)){stagedThumbs.put(path,result);updateAttachmentCount();}
+            });
+        },"Easy-draft-thumb").start();
     }
     private void updateAttachmentCount(){
-        if(attachmentCount==null)return;
+        if(attachmentCount==null||attachmentStrip==null||attachmentScroll==null)return;
         int n=stagedImages.size();
-        attachmentCount.setText(importing>0?"Загрузка изображения…":n+" фото");
-        attachmentCount.setVisibility(n>0||importing>0?android.view.View.VISIBLE:android.view.View.GONE);
+        attachmentCount.setText(importing>0?"Загрузка…":"");
+        attachmentCount.setVisibility(importing>0?android.view.View.VISIBLE:android.view.View.GONE);
+        attachmentStrip.removeAllViews();
+        for(String path:new ArrayList<>(stagedImages)){
+            android.widget.FrameLayout tile=new android.widget.FrameLayout(this);
+            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+            bg.setColor(composerDark?0xff535952:0xffeee8dc);bg.setCornerRadius(dp(12));tile.setBackground(bg);tile.setClipToOutline(true);
+            android.widget.LinearLayout.LayoutParams tp=new android.widget.LinearLayout.LayoutParams(dp(82),dp(82));tp.rightMargin=dp(8);
+            attachmentStrip.addView(tile,tp);
+            String name=new File(path).getName();
+            android.graphics.Bitmap thumb=stagedThumbs.get(path);
+            if(thumb!=null){
+                android.widget.ImageView image=new android.widget.ImageView(this);
+                image.setImageBitmap(thumb);image.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                tile.addView(image,new android.widget.FrameLayout.LayoutParams(-1,-1));
+            }else{
+                android.widget.TextView label=new android.widget.TextView(this);label.setText(name);label.setTextSize(11);
+                label.setTextColor(composerDark?0xffeff9ee:0xff283127);
+                label.setGravity(android.view.Gravity.CENTER);label.setMaxLines(3);label.setPadding(dp(5),dp(5),dp(5),dp(5));
+                tile.addView(label,new android.widget.FrameLayout.LayoutParams(-1,-1));
+                loadDraftThumb(path);
+            }
+            if(name.toLowerCase(java.util.Locale.ROOT).endsWith(".gif")){
+                android.widget.TextView gif=new android.widget.TextView(this);gif.setText("GIF");gif.setTextColor(0xffffffff);gif.setTextSize(10);gif.setBackgroundColor(0xaa222222);gif.setPadding(dp(4),dp(2),dp(4),dp(2));
+                tile.addView(gif,new android.widget.FrameLayout.LayoutParams(-2,-2,android.view.Gravity.BOTTOM|android.view.Gravity.LEFT));
+            }
+            android.widget.TextView remove=new android.widget.TextView(this);remove.setText("×");remove.setTextSize(22);remove.setTextColor(0xffffffff);remove.setGravity(android.view.Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable cross=new android.graphics.drawable.GradientDrawable();cross.setColor(0xdd222222);cross.setCornerRadius(dp(15));remove.setBackground(cross);
+            remove.setContentDescription("Убрать "+name);
+            android.widget.FrameLayout.LayoutParams rp=new android.widget.FrameLayout.LayoutParams(dp(30),dp(30),android.view.Gravity.TOP|android.view.Gravity.RIGHT);rp.topMargin=dp(2);rp.rightMargin=dp(2);tile.addView(remove,rp);
+            remove.setOnClickListener(v->{
+                if(stagedImages.remove(path)){stagedThumbs.remove(path);File file=new File(path);file.delete();file.getParentFile().delete();updateAttachmentCount();}
+            });
+        }
+        attachmentScroll.setVisibility(n>0?android.view.View.VISIBLE:android.view.View.GONE);
+        int h=dp(52+(n>0?94:0));
+        if(composerPopup!=null&&composerPopup.isShowing()&&composerPopup.getHeight()!=h){composerPopup.setHeight(h);composerPopup.update();composerPopup.getContentView().post(()->updateSafeArea());}
     }
     private boolean stageImage(Uri uri,Runnable release){
         if(uri==null||!"content".equals(uri.getScheme())||stagedImages.size()+importing>=8)return false;

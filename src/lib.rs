@@ -38,6 +38,8 @@ enum ContextTarget { Chat(String), Message(String,usize) }
 struct Easy {
     net: Option<Network>, rx: Receiver<Event>, chats: HashMap<String, Chat>,
     context_target: Option<ContextTarget>, confirm_delete: Option<LocalAction>,
+    #[cfg(target_os="android")]
+    inline_selection:Option<(String,chat_ui::InlineSelection)>,
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
     status: String, data: PathBuf,
@@ -124,6 +126,8 @@ impl Easy {
         let tray = windows_tray::Tray::new(&cc.egui_ctx).ok();
         Self { net, rx, chats, selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
             context_target:None, confirm_delete:None,
+            #[cfg(target_os="android")]
+            inline_selection:None,
             dark: saved.dark, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
             status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, saved, preview: None,
             chat_search: String::new(), show_files: false, inbox_check: Instant::now() - Duration::from_secs(2),
@@ -886,9 +890,17 @@ impl Easy {
             Ok(r) if r.paths.is_empty() => self.status.clear(),
             Ok(r) => match pending.operation {
                 android_files::Operation::Pick(id) => {
-                    self.status = format!("Выбрано файлов: {}", r.paths.len());
-                    self.send_files(&id, r.paths);
+                    self.status.clear();
+                    if self.selected.as_ref()==Some(&id){
+                        if let Some(app)=&self.android_app{
+                            if let Err(e)=android_files::stage_files(app,&id,&r.paths){self.status=e;}
+                            else{self.composer_reveal=true;}
+                        }
+                    }else{
+                        for p in r.paths{if p.starts_with(self.data.join("imports")){let _=std::fs::remove_file(p);}}
+                    }
                 }
+                android_files::Operation::Voice(id)=>self.send_files(&id,r.paths),
                 android_files::Operation::Export => self.status = "Файл сохранён".into(),
             },
             Err(e) => self.status = format!("Файлы: {e}"),
@@ -959,16 +971,18 @@ impl Easy {
         let mut file_request:Option<(String,PathBuf)>=None;
         let mut retry_file = None;
         #[cfg(target_os="android")]
-        let mut select_text:Option<String>=None;
+        let mut selection=self.inline_selection.take().filter(|(peer,_)|peer==&id).map(|(_,s)|s);
+        #[cfg(target_os="android")]
+        if let Some(s)=&selection{if self.chats.get(&id).and_then(|c|c.messages.get(s.message)).map_or(true,|m|!matches!(&m.content,Content::Text(t) if t==&s.text)){selection=None;}}
         let scroll=egui::ScrollArea::vertical().id_salt(("bounded-chat-v3",&id)).max_height(room).min_scrolled_height(0.0).auto_shrink([false,false]).stick_to_bottom(true);
         #[cfg(not(target_os="android"))]
         let scroll=scroll.drag_to_scroll(true);
         #[cfg(target_os="android")]
         let motion_id=egui::Id::new(("chat-kinetic-v3",&id));
         #[cfg(target_os="android")]
-        let (motion,forced)=chat_ui::Kinetic::prepare(ui,motion_id,reveal);
+        let (motion,forced)=chat_ui::Kinetic::prepare(ui,motion_id,reveal||selection.is_some());
         #[cfg(target_os="android")]
-        let scroll=if let Some(offset)=forced{scroll.drag_to_scroll(false).stick_to_bottom(false).vertical_scroll_offset(offset)}else{scroll.drag_to_scroll(false)};
+        let scroll=if selection.is_some(){scroll.drag_to_scroll(false).stick_to_bottom(false)}else if let Some(offset)=forced{scroll.drag_to_scroll(false).stick_to_bottom(false).vertical_scroll_offset(offset)}else{scroll.drag_to_scroll(false)};
         let shown=scroll.show(ui, |ui| {
             let row_width=ui.available_width().min(chat_width).min(ui.clip_rect().right()-ui.max_rect().left()-4.0).max(1.0);
             ui.set_width(row_width);
@@ -1007,6 +1021,8 @@ impl Easy {
                     row_ui.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(egui::pos2(x,ui.clip_rect().top()),egui::pos2(x+outer,ui.clip_rect().bottom()))));
                     let row_height={
                         let ui=&mut row_ui;
+                        #[cfg(target_os="android")]
+                        let mut text_layout:Option<(std::sync::Arc<egui::Galley>,egui::Pos2)>=None;
                         let card=egui::Frame::new().fill(if media{Color32::TRANSPARENT}else{fill}).corner_radius(12).inner_margin(if media{0}else{7}).show(ui,|ui|{
                             ui.set_width(content_width);
                             ui.set_max_width(content_width);
@@ -1024,11 +1040,15 @@ impl Easy {
                                     let galley=ui.painter().layout_job(job);
                                     if one_line{
                                         ui.horizontal(|ui|{
-                                            ui.add(egui::Label::new(galley).selectable(!cfg!(target_os="android")));
+                                            let response=ui.add(egui::Label::new(galley.clone()).selectable(!cfg!(target_os="android")));
+                                            #[cfg(target_os="android")]
+                                            {text_layout=Some((galley,response.rect.min));}
                                             time_row(ui);
                                         });
                                     }else{
-                                        ui.add(egui::Label::new(galley).selectable(!cfg!(target_os="android")));
+                                        let response=ui.add(egui::Label::new(galley.clone()).selectable(!cfg!(target_os="android")));
+                                            #[cfg(target_os="android")]
+                                            {text_layout=Some((galley,response.rect.min));}
                                     }
                                 },
                                 Content::File{name,path,len}=>{
@@ -1059,7 +1079,11 @@ impl Easy {
                         let click=ui.interact(card.response.rect.intersect(ui.clip_rect()),egui::Id::new(("message-v2",&id,index)),egui::Sense::click());
                         if click.secondary_clicked()||card.inner.1{
                             #[cfg(target_os="android")]
-                            if let Content::Text(text)=&message.content{select_text=Some(text.clone());}
+                            if let (Content::Text(text),Some((galley,origin)))=(&message.content,&text_layout){
+                                let pos=ui.input(|i|i.pointer.interact_pos()).unwrap_or(*origin);
+                                let at=galley.cursor_from_pos(pos-*origin).ccursor.index;
+                                selection=Some(chat_ui::InlineSelection::word(text,index,at));
+                            }
                             else{self.context_target=Some(ContextTarget::Message(id.clone(),index));}
                             #[cfg(not(target_os="android"))]
                             {self.context_target=Some(ContextTarget::Message(id.clone(),index));}
@@ -1070,8 +1094,13 @@ impl Easy {
                                 else if kind==Kind::Photo{preview_request=Some((name.clone(),path.clone()));}
                                 else if matches!(kind,Kind::Video|Kind::Audio){play_request=Some((name.clone(),path.clone()));}
                                 else{file_request=Some((name.clone(),path.clone()));}
-                            }else if cfg!(target_os="android"){self.context_target=Some(ContextTarget::Message(id.clone(),index));}
+                            }else if cfg!(target_os="android"){
+                                #[cfg(target_os="android")]
+                                if selection.is_some(){selection=None;}else{self.context_target=Some(ContextTarget::Message(id.clone(),index));}
+                            }
                         }
+                        #[cfg(target_os="android")]
+                        if let (Some(s),Some((galley,origin)))=(&mut selection,&text_layout){if s.message==index{s.paint(ui,galley,*origin);}}
                         card.response.rect.height()
                     };
                     ui.advance_cursor_after_rect(egui::Rect::from_min_size(row_start,egui::vec2(row_width,row_height)));
@@ -1099,7 +1128,29 @@ impl Easy {
         #[cfg(not(target_os="android"))]
         let _=shown;
         #[cfg(target_os="android")]
-        if let Some(text)=select_text{if let Some(app)=&self.android_app{if let Err(e)=android_files::select_text(app,&text){self.status=e;}}}
+        {
+            if let Some(s)=&mut selection{
+                let mut copy=None;let mut close=false;let mut delete=false;
+                if let Some(anchor)=s.anchor{
+                    let screen=ui.ctx().screen_rect();
+                    let pos=egui::pos2((anchor.x-110.0).clamp(screen.left()+4.0,(screen.right()-224.0).max(screen.left()+4.0)),(anchor.y-45.0).max(shown.inner_rect.top()+2.0));
+                    egui::Area::new(egui::Id::new("inline-select-menu")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(),|ui|{
+                        egui::Frame::popup(ui.style()).show(ui,|ui|{
+                            ui.horizontal(|ui|{
+                                if ui.button("Копировать").clicked(){copy=Some(s.selected_text());close=true;}
+                                if ui.button("Всё").clicked(){s.start=0;s.end=s.text.chars().count();}
+                                if ui.button("⋮").clicked(){delete=true;close=true;}
+                                if ui.button("×").clicked(){close=true;}
+                            });
+                        });
+                    });
+                }
+                if let Some(text)=copy{self.copy_local(ui.ctx(),&text);}
+                if delete{self.context_target=Some(ContextTarget::Message(id.clone(),s.message));}
+                if close{selection=None;}
+            }
+            self.inline_selection=selection.map(|s|(id.clone(),s));
+        }
         if let Some(mid)=retry_file {
             if let Some(m)=self.chats.get_mut(&id).and_then(|c|c.messages.iter_mut().find(|m|m.id.as_deref()==Some(mid.as_str()))) {m.file_error=None;}
             self.save_history();
