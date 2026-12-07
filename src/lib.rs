@@ -7,7 +7,7 @@ struct Chat { peer: Peer, seen: Instant, messages: Vec<(String, bool)> }
 struct Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> }
 struct Easy {
     net: Option<Network>, rx: Receiver<Event>, chats: HashMap<String, Chat>,
-    selected: Option<String>, draft: String, limit: u32, dark: bool, settings: bool,
+    selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
     status: String, path: String, data: PathBuf,
 }
@@ -24,7 +24,7 @@ impl Easy {
         style.spacing.button_padding = egui::vec2(13.0, 9.0);
         cc.egui_ctx.set_style(style);
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        Self { net, rx, chats: HashMap::new(), selected: None, draft: String::new(), limit: 0,
+        Self { net, rx, chats: HashMap::new(), selected: None, draft: String::new(), limit: 100, unlimited: true,
             dark: true, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
             status, path: String::new(), data }
     }
@@ -65,7 +65,7 @@ impl Easy {
     }
     fn send_file(&self, id: &str, path: PathBuf) {
         if let (Some(n), Some(c)) = (&self.net, self.chats.get(id)) {
-            n.send(c.peer.clone(), None, Some(path), self.limit);
+            n.send(c.peer.clone(), None, Some(path), if self.unlimited { 0 } else { self.limit });
         }
     }
     fn conversation(&mut self, ui: &mut egui::Ui, narrow: bool) {
@@ -108,7 +108,7 @@ impl Easy {
             let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("Отправить").clicked() || enter) && !self.draft.trim().is_empty() {
                 if let (Some(n), Some(c)) = (&self.net, self.chats.get(&id)) {
-                    n.send(c.peer.clone(), Some(std::mem::take(&mut self.draft)), None, self.limit);
+                    n.send(c.peer.clone(), Some(std::mem::take(&mut self.draft)), None, if self.unlimited { 0 } else { self.limit });
                 }
             }
         });
@@ -146,9 +146,15 @@ impl eframe::App for Easy {
             let mut open = true;
             egui::Window::new("Настройки").open(&mut open).collapsible(false).show(ctx, |ui| {
                 if ui.checkbox(&mut self.dark, "Тёмная тема").changed() { ctx.set_visuals(if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() }); }
-                ui.label("Ограничение исходящей передачи (на файл)");
-                ui.add(egui::Slider::new(&mut self.limit, 0..=1000).suffix(" Мбит/с"));
-                ui.label("0 — без ограничения");
+                ui.label("Скорость исходящей передачи (на файл)");
+                ui.selectable_value(&mut self.unlimited, true, "∞  Без ограничений");
+                ui.selectable_value(&mut self.unlimited, false, "Ограничить скорость");
+                if self.unlimited {
+                    ui.label(RichText::new("Максимум возможностей вашей сети").weak());
+                } else {
+                    ui.add(egui::Slider::new(&mut self.limit, 1..=10000).logarithmic(true).suffix(" Мбит/с"));
+                }
+                ui.label(RichText::new("Применяется к новым передачам").weak().small());
                 ui.label(format!("Файлы: {}", self.data.join("received").display()));
                 ui.label("Предварительная версия: трафик не зашифрован.");
             });
