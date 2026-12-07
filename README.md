@@ -64,3 +64,8 @@ CI публикует только Easy.apk и easy.exe в артефактах.
 - Unicast-ответ на beacon, периодические адресные объявления и обновление адреса/статуса от входящих TCP. Совместимость старых beacon сохранена. Проверять оба устройства с новой версией; изоляция клиентов точки доступа может ограничивать LAN.
 - Фокусируемый PopupWindow с собственным input channel и системной клавиатурой, вызываемый касанием композера, без центрального диалога. Требует проверки на физическом устройстве.
 - Убраны подписи и кнопки под фото/видео, пропорциональные миниатюры, компактные индикаторы. Экспорт медиа в общей галерее. Insets относительно native surface, а не всего дисплея.
+
+## 0.9.2 — Android composer and attachments
+- Insets use Android system bars, actual native surface location and dimensions, with conservative startup fallback. Removed previous equality condition that could zero both insets.
+- While native editor is open the Rust composer is hidden, preserving layout. Native composer has an attachment button; tapping it closes the input and opens the same SAF picker through Rust. Image insertion supports Android IME commitContent (API 25+) and clipboard image URI paste. Images are staged privately, sent only on explicit send; max 8 images, 64 MiB each. Provider MIME/URI support varies; no external clipboard access in background.
+- Real-device keyboard, picker and image paste require verification. Networking unchanged.

@@ -53,6 +53,10 @@ struct Easy {
     #[cfg(target_os="android")]
     composer_surface_height: i32,
     #[cfg(target_os="android")]
+    composer_open: bool,
+    #[cfg(target_os="android")]
+    composer_staged: usize,
+    #[cfg(target_os="android")]
     composer_rect: Option<egui::Rect>,
     #[cfg(target_os="android")]
     text_pending: Option<native_input::Pending>,
@@ -120,6 +124,10 @@ impl Easy {
             composer_top:0,
             #[cfg(target_os="android")]
             composer_surface_height:0,
+            #[cfg(target_os="android")]
+            composer_open:false,
+            #[cfg(target_os="android")]
+            composer_staged:0,
             #[cfg(target_os="android")]
             composer_rect:None,
             #[cfg(target_os="android")]
@@ -933,6 +941,14 @@ impl Easy {
         if let Some((done, total, mbps)) = self.progress.get(&id) {
             ui.add(egui::ProgressBar::new(if *total == 0 { 1.0 } else { *done as f32 / *total as f32 }).text(format!("{:.1} Мбит/с", mbps)));
         }
+        #[cfg(target_os="android")]
+        if self.composer_open {
+            // Reserve the same row but let the focusable native editor draw it.
+            // Keeping composer_rect prevents the end-of-frame sync dismissing it.
+            let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),42.0),egui::Sense::hover());
+            self.composer_rect=Some(r);
+            return;
+        }
         ui.horizontal(|ui|{
             if chat_ui::icon(ui,"plus",true).clicked(){
                 #[cfg(not(target_os="android"))]
@@ -945,7 +961,7 @@ impl Easy {
             {
                 let(r,click)=ui.allocate_exact_size(egui::vec2(width,42.0),egui::Sense::click());
                 ui.painter().rect_filled(r,21.0,ui.visuals().widgets.inactive.bg_fill);
-                let label=if self.draft.is_empty(){"Сообщение".into()}else{self.draft.chars().take(64).collect::<String>()};
+                let label=if self.composer_staged>0{format!("Фото: {} · нажмите для отправки",self.composer_staged)}else if self.draft.is_empty(){"Сообщение".into()}else{self.draft.chars().take(64).collect::<String>()};
                 ui.painter().with_clip_rect(r.shrink(5.0)).text(r.left_center()+egui::vec2(12.0,0.0),egui::Align2::LEFT_CENTER,label,egui::FontId::proportional(14.0),ui.visuals().text_color());
                 self.composer_rect=Some(r);
                 if click.clicked(){
@@ -962,7 +978,13 @@ impl Easy {
             let enter=input.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
             #[cfg(target_os="android")]
             let enter=false;
-            if (chat_ui::icon(ui,"send",true).clicked()||enter)&&!self.draft.trim().is_empty(){
+            let send_clicked=chat_ui::icon(ui,"send",true).clicked()||enter;
+            #[cfg(target_os="android")]
+            if send_clicked&&self.composer_staged>0 {
+                if let Some(app)=&self.android_app{let _=android_files::composer_focus(app,&id,&self.draft);}
+                return;
+            }
+            if send_clicked&&!self.draft.trim().is_empty(){
                 let text=std::mem::take(&mut self.draft);
                 #[cfg(target_os="android")]
                 if let Some(app)=&self.android_app{let _=android_files::composer_clear(app,&id,&text);}
@@ -988,14 +1010,19 @@ impl eframe::App for Easy {
                 if let Ok(state)=android_files::composer_read(app){
                     self.composer_bottom=state.bottom;
                     self.composer_top=state.top;self.composer_surface_height=state.height;
+                    self.composer_open=state.open;self.composer_staged=state.staged;
+                    let pick=state.pick&&self.selected.as_ref()==Some(&state.key);
                     if self.selected.as_ref()==Some(&state.key){
                         self.draft=state.text;
-                        if state.send&&!self.draft.trim().is_empty(){
+                        if state.send{
                             let text=std::mem::take(&mut self.draft);
                             let _=android_files::composer_clear(app,&state.key,&text);
-                            self.queue_text(&state.key,text);
+                            if !text.trim().is_empty(){self.queue_text(&state.key,text);}
+                            if !state.attachments.is_empty(){self.send_files(&state.key,state.attachments);}
                         }
                     }
+                    if pick{self.pick_android(state.key);}
+
                 }
             }
         }
@@ -1012,11 +1039,21 @@ impl eframe::App for Easy {
             // Respect the reported content rect, retaining a conservative fallback
             // when an OEM reports an empty or full-surface rectangle.
             let scale=ctx.pixels_per_point().max(0.1);
-            let (top,bottom)=if self.composer_surface_height>0 &&
-                (self.composer_surface_height as f32-safe.height()*scale).abs()<32.0 {
-                ((self.composer_top as f32/scale).clamp(0.0,28.0),
-                 (self.composer_bottom as f32/scale).clamp(0.0,(safe.height()-150.0).max(0.0)))
-            }else{(0.0,0.0)};
+            let (top,bottom)=if self.composer_surface_height>0 {
+                let ratio=safe.height()/self.composer_surface_height as f32;
+                ((self.composer_top as f32*ratio).clamp(0.0,48.0),
+                 (self.composer_bottom as f32*ratio).clamp(0.0,(safe.height()-150.0).max(0.0)))
+            }else{
+                let mut top=24.0_f32;let mut bottom=28.0_f32;
+                if let Some(app)=&self.android_app{
+                    let r=app.content_rect();
+                    if r.bottom>r.top&&r.top>=0&&r.bottom as f32<=safe.height()*scale+2.0{
+                        top=top.max(r.top as f32/scale);
+                        bottom=bottom.max((safe.height()-r.bottom as f32/scale).max(0.0));
+                    }
+                }
+                (top.min(48.0),bottom.min(56.0))
+            };
             let left=0.0;let right=0.0;
             let frame=egui::Frame::new().fill(ctx.style().visuals.panel_fill);
             if top>0.0{egui::TopBottomPanel::top("android_status_inset").exact_height(top).frame(frame).show(ctx,|_|{});}

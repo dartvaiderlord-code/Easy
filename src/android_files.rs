@@ -53,7 +53,7 @@ pub fn video_thumb(app:&AndroidApp,path:&std::path::Path,out:&std::path::Path)->
 
 #[derive(serde::Deserialize,Default)]
 #[serde(default)]
-pub struct ComposerState {pub key:String,pub text:String,pub send:bool,pub top:i32,pub bottom:i32,pub height:i32}
+pub struct ComposerState {pub key:String,pub text:String,pub send:bool,pub top:i32,pub bottom:i32,pub height:i32,pub open:bool,pub pick:bool,pub attachments:Vec<PathBuf>,pub staged:usize}
 pub fn composer_read(app:&AndroidApp)->Result<ComposerState,String>{
     (||->Result<ComposerState,Box<dyn std::error::Error>>{
         let vm=unsafe{JavaVM::from_raw(app.vm_as_ptr().cast())}?;
