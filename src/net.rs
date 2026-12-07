@@ -5,7 +5,7 @@ use std::{
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc::{self, SyncSender}, Arc},
+    sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc::{self, SyncSender}, Arc, RwLock},
     thread,
     time::{Duration, Instant},
 };
@@ -18,7 +18,7 @@ const TEXT_MAX: usize = 32 * 1024;
 const BLOCK: usize = 256 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Identity { pub id: String, pub name: String }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Peer { pub who: Identity, pub addr: IpAddr }
 #[derive(Serialize, Deserialize)]
 struct Beacon { magic: String, who: Identity }
@@ -29,11 +29,12 @@ enum Body { Text(String), File { name: String, len: u64 } }
 pub enum Event {
     Seen(Peer),
     Message(Peer, String, bool),
+    Attachment { peer: Peer, name: String, path: PathBuf, len: u64, mine: bool },
     Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> },
     Progress { peer: String, done: u64, total: u64, mbps: f64 },
     Error(String),
 }
-pub struct Network { stop: Arc<AtomicBool>, pub who: Identity, tx: SyncSender<Event> }
+pub struct Network { stop: Arc<AtomicBool>, pub who: Identity, shared_who: Arc<RwLock<Identity>>, tx: SyncSender<Event> }
 impl Drop for Network { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); } }
 fn invalid(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, s) }
 fn valid(w: &Identity) -> bool { Uuid::parse_str(&w.id).is_ok() && !w.name.is_empty() && w.name.len() <= 128 }
@@ -124,7 +125,7 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
                 copy_stream(&mut s, f, len, 0, |done, mbps| emit(tx, Event::Progress { peer: peer.who.id.clone(), done, total: len, mbps }))?;
                 fs::rename(&temp, &dest)?;
                 s.write_all(&[1])?;
-                emit(tx, Event::Message(peer, format!("File saved: {}", dest.display()), false));
+                let _ = tx.send(Event::Attachment { peer, name, path: dest, len, mine: false });
                 Ok(())
             })();
             if result.is_err() { let _ = fs::remove_file(&temp); }
@@ -141,17 +142,20 @@ impl Network {
         let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
         tcp.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
-        let (st, t, w) = (stop.clone(), tx.clone(), who.clone());
+        let shared_who = Arc::new(RwLock::new(who.clone()));
+        let (st, t, w) = (stop.clone(), tx.clone(), shared_who.clone());
         thread::spawn(move || {
-            let packet = serde_json::to_vec(&Beacon { magic: MAGIC.into(), who: w.clone() }).unwrap();
+            let own_id = w.read().unwrap().id.clone();
             let mut last: Option<Instant> = None; let mut buf = [0u8; 1024];
             while !st.load(Ordering::Relaxed) {
                 if last.map_or(true, |v| v.elapsed() >= Duration::from_secs(3)) {
-                    let _ = udp.send_to(&packet, (Ipv4Addr::BROADCAST, PORT)); last = Some(Instant::now());
+                    if let Ok(packet) = serde_json::to_vec(&Beacon { magic: MAGIC.into(), who: w.read().unwrap().clone() }) {
+                        let _ = udp.send_to(&packet, (Ipv4Addr::BROADCAST, PORT));
+                    } last = Some(Instant::now());
                 }
                 if let Ok((n, addr)) = udp.recv_from(&mut buf) {
                     if let Ok(b) = serde_json::from_slice::<Beacon>(&buf[..n]) {
-                        if b.magic == MAGIC && valid(&b.who) && b.who.id != w.id {
+                        if b.magic == MAGIC && valid(&b.who) && b.who.id != own_id {
                             emit(&t, Event::Seen(Peer { who: b.who, addr: addr.ip() }));
                         }
                     }
@@ -177,37 +181,64 @@ impl Network {
                 }
             }
         });
-        Ok(Self { stop, who, tx })
+        Ok(Self { stop, who, shared_who, tx })
+    }
+    pub fn rename(&mut self, dir: &Path, name: &str) -> io::Result<()> {
+        let next = Identity { id: self.who.id.clone(), name: name.trim().to_owned() };
+        if !valid(&next) { return Err(invalid("Invalid device name")); }
+        crate::storage::save(&dir.join("identity.json"), &next)?;
+        self.who = next.clone();
+        *self.shared_who.write().unwrap() = next;
+        Ok(())
     }
     pub fn send(&self, peer: Peer, text: Option<String>, file: Option<PathBuf>, limit: u32) {
         let (who, tx) = (self.who.clone(), self.tx.clone());
         thread::spawn(move || {
-            let result = (|| -> io::Result<()> {
-                let mut s = TcpStream::connect_timeout(&SocketAddr::new(peer.addr, PORT), Duration::from_secs(5))?;
-                s.set_nodelay(true)?;
-                s.set_read_timeout(Some(Duration::from_secs(100)))?;
-                s.set_write_timeout(Some(Duration::from_secs(30)))?;
-                if let Some(text) = text {
+            if let Some(text) = text {
+                let result = (|| -> io::Result<()> {
                     if text.len() > TEXT_MAX { return Err(invalid("Message too long")); }
+                    let mut s = connect(&peer)?;
                     send_header(&mut s, who, Body::Text(text.clone()))?;
-                    ack(&mut s)?; emit(&tx, Event::Message(peer, text, true));
-                } else if let Some(path) = file {
-                    let f = File::open(&path)?;
-                    let meta = f.metadata()?;
-                    let len = meta.len();
-                    let name = path.file_name().and_then(|v| v.to_str()).ok_or_else(|| invalid("Invalid file name"))?.to_owned();
-                    if !meta.is_file() || !safe_name(&name) || len > FILE_MAX { return Err(invalid("Unsupported file")); }
-                    send_header(&mut s, who, Body::File { name: name.clone(), len })?;
                     ack(&mut s)?;
-                    copy_stream(f, &mut s, len, limit, |done, mbps| emit(&tx, Event::Progress { peer: peer.who.id.clone(), done, total: len, mbps }))?;
-                    ack(&mut s)?;
-                    emit(&tx, Event::Message(peer, format!("File sent: {}", name), true));
-                }
-                Ok(())
-            })();
-            if let Err(e) = result { report(&tx, e); }
+                    let _ = tx.send(Event::Message(peer, text, true));
+                    Ok(())
+                })();
+                if let Err(e) = result { report(&tx, e); }
+            } else if let Some(path) = file {
+                if let Err(e) = send_one(&who, &peer, path, limit, &tx) { report(&tx, e); }
+            }
         });
     }
+    pub fn send_files(&self, peer: Peer, paths: Vec<PathBuf>, limit: u32) {
+        let (who, tx) = (self.who.clone(), self.tx.clone());
+        thread::spawn(move || {
+            for path in paths {
+                if let Err(e) = send_one(&who, &peer, path, limit, &tx) { report(&tx, e); }
+            }
+        });
+    }
+}
+fn connect(peer: &Peer) -> io::Result<TcpStream> {
+    let s = TcpStream::connect_timeout(&SocketAddr::new(peer.addr, PORT), Duration::from_secs(5))?;
+    s.set_nodelay(true)?;
+    s.set_read_timeout(Some(Duration::from_secs(100)))?;
+    s.set_write_timeout(Some(Duration::from_secs(30)))?;
+    Ok(s)
+}
+fn send_one(who: &Identity, peer: &Peer, path: PathBuf, limit: u32, tx: &SyncSender<Event>) -> io::Result<()> {
+    let f = File::open(&path)?;
+    let meta = f.metadata()?;
+    let len = meta.len();
+    let name = path.file_name().and_then(|v| v.to_str()).ok_or_else(|| invalid("Invalid file name"))?.to_owned();
+    if !meta.is_file() || !safe_name(&name) || len > FILE_MAX { return Err(invalid("Unsupported file")); }
+    let mut s = connect(peer)?;
+    send_header(&mut s, who.clone(), Body::File { name: name.clone(), len })?;
+    ack(&mut s)?;
+    copy_stream(f, &mut s, len, limit, |done, mbps| emit(tx, Event::Progress { peer: peer.who.id.clone(), done, total: len, mbps }))?;
+    ack(&mut s)?;
+    let _ = tx.send(Event::Attachment { peer: peer.clone(), name, path, len, mine: true });
+    Ok(())
+
 }
 #[cfg(test)]
 mod tests {

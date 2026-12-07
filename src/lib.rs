@@ -1,15 +1,19 @@
 mod net;
+mod storage;
+use storage::{Settings, Content, Message, SavedChat};
 use eframe::egui::{self, Color32, RichText};
 use net::{Event, Network, Peer};
 use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::mpsc::{self, Receiver, SyncSender}, time::{Duration, Instant}};
 
-struct Chat { peer: Peer, seen: Instant, messages: Vec<(String, bool)> }
+struct Chat { peer: Peer, seen: Option<Instant>, messages: Vec<Message> }
 struct Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> }
 struct Easy {
     net: Option<Network>, rx: Receiver<Event>, chats: HashMap<String, Chat>,
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
     status: String, path: String, data: PathBuf,
+    search: String, name_edit: String, avatar: u8, saved: Settings,
+    preview: Option<(String, egui::TextureHandle)>,
     #[cfg(target_os = "android")]
     android_app: Option<winit::platform::android::activity::AndroidApp>,
 }
@@ -17,6 +21,12 @@ impl Easy {
     fn new(cc: &eframe::CreationContext<'_>, data: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&data);
         let who = net::identity(&data);
+        let name_edit = who.name.clone();
+        let mut saved: Settings = storage::load(&data.join("settings.json")).unwrap_or_default();
+        saved.limit = saved.limit.clamp(1, 10000);
+        saved.avatar %= 4;
+        let chats: HashMap<String, Chat> = storage::load::<Vec<SavedChat>>(&data.join("history.json")).unwrap_or_default()
+            .into_iter().map(|c| (c.peer.who.id.clone(), Chat { peer: c.peer, seen: None, messages: c.messages })).collect();
         let (tx, rx) = mpsc::sync_channel(256);
         let (net, status) = match Network::start(who, data.join("received"), tx) {
             Ok(n) => (Some(n), String::new()), Err(e) => (None, format!("Network: {e}")),
@@ -25,25 +35,47 @@ impl Easy {
         style.spacing.item_spacing = egui::vec2(8.0, 9.0);
         style.spacing.button_padding = egui::vec2(13.0, 9.0);
         cc.egui_ctx.set_style(style);
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        Self { net, rx, chats: HashMap::new(), selected: None, draft: String::new(), limit: 100, unlimited: true,
-            dark: true, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
-            status, path: String::new(), data,
+        apply_theme(&cc.egui_ctx, saved.dark);
+        Self { net, rx, chats, selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
+            dark: saved.dark, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
+            status, path: String::new(), data, search: String::new(), name_edit, avatar: saved.avatar, saved, preview: None,
             #[cfg(target_os = "android")]
             android_app: None,
         }
     }
     fn chat(&mut self, peer: Peer) -> &mut Chat {
-        let c = self.chats.entry(peer.who.id.clone()).or_insert_with(|| Chat { peer: peer.clone(), seen: Instant::now(), messages: Vec::new() });
-        c.peer = peer; c.seen = Instant::now(); c
+        let c = self.chats.entry(peer.who.id.clone()).or_insert_with(|| Chat { peer: peer.clone(), seen: Some(Instant::now()), messages: Vec::new() });
+        c.peer = peer; c.seen = Some(Instant::now()); c
+    }
+    fn save_history(&mut self) {
+        let rows: Vec<_> = self.chats.values().filter(|c| !c.messages.is_empty()).map(|c| SavedChat { peer: c.peer.clone(), messages: c.messages.clone() }).collect();
+        if let Err(e) = storage::save(&self.data.join("history.json"), &rows) { self.status = format!("История: {e}"); }
+    }
+    fn save_settings(&mut self) {
+        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, avatar: self.avatar };
+        if settings != self.saved {
+            match storage::save(&self.data.join("settings.json"), &settings) {
+                Ok(()) => self.saved = settings,
+                Err(e) => self.status = format!("Настройки: {e}"),
+            }
+        }
     }
     fn poll(&mut self) {
+        let mut dirty = false;
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Seen(p) => { self.chat(p); }
                 Event::Message(p, text, mine) => {
                     let id = p.who.id.clone();
-                    self.chat(p).messages.push((text, mine));
+                    self.chat(p).messages.push(Message::new(Content::Text(text), mine));
+                    dirty = true;
+                    if self.selected.is_none() { self.selected = Some(id); }
+                }
+                Event::Attachment { peer, name, path, len, mine } => {
+                    let id = peer.who.id.clone();
+                    self.chat(peer).messages.push(Message::new(Content::File { name, path, len }, mine));
+                    self.progress.remove(&id);
+                    dirty = true;
                     if self.selected.is_none() { self.selected = Some(id); }
                 }
                 Event::Offer { peer, name, len, reply } => self.offers.push_back(Offer { peer, name, len, reply }),
@@ -51,27 +83,65 @@ impl Easy {
                 Event::Error(s) => self.status = s,
             }
         }
+        if dirty { self.save_history(); }
     }
     fn list(&mut self, ui: &mut egui::Ui) {
         ui.heading("Устройства");
-        ui.label(RichText::new("В вашей локальной сети").weak().small());
-        ui.separator();
-        let mut keys: Vec<_> = self.chats.keys().cloned().collect();
-        keys.sort_by_key(|k| self.chats[k].peer.who.name.clone());
+        ui.label(RichText::new("Локальная сеть · без серверов").weak().small());
+        ui.add_space(6.0);
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Поиск устройства").desired_width(f32::INFINITY));
+        let query = self.search.trim().to_lowercase();
+        let mut keys: Vec<_> = self.chats.keys().filter(|k| self.chats[*k].peer.who.name.to_lowercase().contains(&query)).cloned().collect();
+        keys.sort_by_key(|k| (!online(&self.chats[k]), self.chats[k].peer.who.name.to_lowercase()));
+        ui.add_space(6.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            if keys.is_empty() { ui.label("Поиск устройств…"); }
+            if keys.is_empty() { ui.label(if query.is_empty() { "Поиск устройств…" } else { "Нет совпадений" }); }
             for k in keys {
                 let c = &self.chats[&k];
-                let online = c.seen.elapsed() < Duration::from_secs(12);
-                let label = format!("{}  {}\n     {}", if online { "●" } else { "○" }, c.peer.who.name, if online { "В сети" } else { "Не в сети" });
-                if ui.selectable_label(self.selected.as_ref() == Some(&k), label).clicked() { self.selected = Some(k); }
+                let connected = online(c);
+                let subtitle: String = c.messages.last().map(|m| m.summary().chars().take(42).collect()).unwrap_or_else(|| if connected { "В сети".into() } else { "Не в сети".into() });
+                let selected = self.selected.as_ref() == Some(&k);
+                let response = ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 60.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(42.0, 42.0), egui::Sense::hover());
+                    let color = avatar_color(c.peer.who.id.bytes().fold(0u8, |a,b| a.wrapping_add(b)) % 4);
+                    ui.painter().circle_filled(rect.center(), 20.0, color);
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initials(&c.peer.who.name), egui::FontId::proportional(17.0), Color32::WHITE);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&c.peer.who.name).strong());
+                        ui.label(RichText::new(subtitle).weak().small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("●").color(if connected { Color32::from_rgb(73, 195, 139) } else { Color32::GRAY }));
+                    });
+                }).response;
+                let click = ui.interact(response.rect, egui::Id::new(("device", &k)), egui::Sense::click());
+                if selected || click.hovered() {
+                    ui.painter().rect_stroke(response.rect, 12.0, egui::Stroke::new(1.0, if selected { accent(self.dark) } else { ui.visuals().widgets.hovered.bg_stroke.color }), egui::StrokeKind::Inside);
+                }
+                if click.clicked() { self.selected = Some(k); }
             }
         });
     }
-    fn send_file(&self, id: &str, path: PathBuf) {
+    fn send_files(&mut self, id: &str, paths: Vec<PathBuf>) {
         if let (Some(n), Some(c)) = (&self.net, self.chats.get(id)) {
-            n.send(c.peer.clone(), None, Some(path), if self.unlimited { 0 } else { self.limit });
+            if !online(c) { self.status = "Устройство не в сети".into(); return; }
+            n.send_files(c.peer.clone(), paths, if self.unlimited { 0 } else { self.limit });
         }
+    }
+    fn preview_image(&mut self, ctx: &egui::Context, name: String, path: PathBuf) {
+        let result = (|| -> Result<egui::TextureHandle, Box<dyn std::error::Error>> {
+            if std::fs::metadata(&path)?.len() > 32 * 1024 * 1024 { return Err("Изображение слишком большое для предпросмотра".into()); }
+            let mut reader = image::ImageReader::open(&path)?.with_guessed_format()?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(8192);
+            limits.max_image_height = Some(8192);
+            limits.max_alloc = Some(96 * 1024 * 1024);
+            reader.limits(limits);
+            let img = reader.decode()?.thumbnail(1600, 1600).to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            Ok(ctx.load_texture("attachment-preview", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR))
+        })();
+        match result { Ok(t) => self.preview = Some((name, t)), Err(e) => self.status = format!("Предпросмотр: {e}") }
     }
     fn conversation(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let Some(id) = self.selected.clone() else { ui.centered_and_justified(|ui| { ui.label("Выберите устройство, чтобы начать общение"); }); return; };
@@ -81,37 +151,63 @@ impl Easy {
         });
         ui.separator();
         if self.selected.is_none() { return; }
-        let room = (ui.available_height() - 115.0).max(70.0);
+        let room = (ui.available_height() - if cfg!(target_os = "android") { 155.0 } else { 115.0 }).max(40.0);
+        let mut preview_request = None;
+        #[cfg(not(target_os = "android"))]
+        let mut folder_request = None;
         egui::ScrollArea::vertical().id_salt(&id).max_height(room).stick_to_bottom(true).show(ui, |ui| {
             if let Some(c) = self.chats.get(&id) {
                 if c.messages.is_empty() { ui.label(RichText::new("Начните диалог").weak()); }
-                for (text, mine) in &c.messages {
-                    let layout = if *mine { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
+                for message in &c.messages {
+                    let mine = message.mine;
+                    let layout = if mine { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
                     ui.with_layout(layout, |ui| {
-                        let fill = if *mine { if self.dark { Color32::from_rgb(35, 83, 133) } else { Color32::from_rgb(202, 229, 255) } } else { ui.visuals().widgets.inactive.bg_fill };
+                        let fill = if mine { if self.dark { Color32::from_rgb(68, 61, 34) } else { Color32::from_rgb(255, 242, 174) } } else { ui.visuals().widgets.inactive.bg_fill };
                         egui::Frame::new().fill(fill).corner_radius(12).inner_margin(12).show(ui, |ui| {
                             ui.set_max_width((ui.available_width() * 0.78).max(100.0));
-                            ui.add(egui::Label::new(text).wrap());
+                            match &message.content {
+                                Content::Text(text) => { ui.add(egui::Label::new(text).wrap()); }
+                                Content::File { name, path, len } => {
+                                    ui.vertical(|ui| {
+                                        ui.label(RichText::new(name).strong());
+                                        ui.label(RichText::new(format!("{:.2} МБ", *len as f64 / 1e6)).weak().small());
+                                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                                        if matches!(ext.as_str(), "png" | "jpg" | "jpeg") && ui.button("Посмотреть фото").clicked() { preview_request = Some((name.clone(), path.clone())); }
+                                        #[cfg(not(target_os = "android"))]
+                                        if ui.button("Показать в папке").clicked() { folder_request = path.parent().map(|p| p.to_path_buf()); }
+                                    });
+                                }
+                            }
                         });
                     });
                     ui.add_space(5.0);
                 }
             }
         });
+        if let Some((name, path)) = preview_request { self.preview_image(ui.ctx(), name, path); }
+        #[cfg(not(target_os = "android"))]
+        if let Some(path) = folder_request { if let Err(e) = open_folder(&path) { self.status = e.to_string(); } }
+        #[cfg(not(target_os = "android"))]
+        {
+            let paths: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+            if !paths.is_empty() { self.send_files(&id, paths); }
+        }
+        let connected = self.chats.get(&id).map(online).unwrap_or(false);
+        if !connected { ui.label(RichText::new("Не в сети").weak()); }
         if let Some((done, total, mbps)) = self.progress.get(&id) {
             ui.add(egui::ProgressBar::new(if *total == 0 { 1.0 } else { *done as f32 / *total as f32 }).text(format!("{:.1} Мбит/с", mbps)));
         }
         ui.horizontal(|ui| {
-            if ui.button("+").clicked() {
+            if ui.add_enabled(connected, egui::Button::new("+")).clicked() {
                 #[cfg(not(target_os = "android"))]
-                if let Some(path) = rfd::FileDialog::new().pick_file() { self.send_file(&id, path); }
+                if let Some(paths) = rfd::FileDialog::new().pick_files() { self.send_files(&id, paths); }
                 #[cfg(target_os = "android")]
                 { self.status = "Введите доступный приложению путь к файлу ниже".into(); }
             }
-            let width = (ui.available_width() - 95.0).max(65.0);
+            let width = (ui.available_width() - 88.0).max(40.0);
             let input = ui.add_sized([width, 40.0], egui::TextEdit::singleline(&mut self.draft).hint_text("Сообщение"));
             let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Отправить").clicked() || enter) && !self.draft.trim().is_empty() {
+            if (ui.add_enabled(connected, egui::Button::new("➤")).clicked() || enter) && connected && !self.draft.trim().is_empty() {
                 if let (Some(n), Some(c)) = (&self.net, self.chats.get(&id)) {
                     n.send(c.peer.clone(), Some(std::mem::take(&mut self.draft)), None, if self.unlimited { 0 } else { self.limit });
                 }
@@ -120,7 +216,7 @@ impl Easy {
         #[cfg(target_os = "android")]
         ui.horizontal(|ui| {
             ui.text_edit_singleline(&mut self.path);
-            if ui.button("Файл").clicked() && !self.path.is_empty() { self.send_file(&id, PathBuf::from(&self.path)); }
+            if ui.add_enabled(connected, egui::Button::new("Файл")).clicked() && !self.path.is_empty() { self.send_files(&id, vec![PathBuf::from(&self.path)]); }
         });
     }
 }
@@ -176,8 +272,11 @@ impl eframe::App for Easy {
         let narrow = safe.width() < 620.0;
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(RichText::new("Easy").color(Color32::from_rgb(65, 155, 238)).size(25.0));
-                if let Some(n) = &self.net { ui.label(RichText::new(&n.who.name).weak().small()); }
+                ui.heading(RichText::new("Easy").color(accent(self.dark)).size(25.0));
+                if !narrow { if let Some(n) = &self.net { ui.label(RichText::new(&n.who.name).weak().small()); } }
+                let (r, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 11.0, avatar_color(self.avatar));
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initials(&self.name_edit), egui::FontId::proportional(11.0), Color32::WHITE);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Настройки").clicked() { self.settings = !self.settings; }
                 });
@@ -195,7 +294,20 @@ impl eframe::App for Easy {
         if self.settings {
             let mut open = true;
             egui::Window::new("Настройки").constrain_to(safe).open(&mut open).collapsible(false).show(ctx, |ui| {
-                if ui.checkbox(&mut self.dark, "Тёмная тема").changed() { ctx.set_visuals(if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() }); }
+                if ui.checkbox(&mut self.dark, "Тёмная тема").changed() { apply_theme(ctx, self.dark); }
+                ui.label("Имя устройства");
+                ui.text_edit_singleline(&mut self.name_edit);
+                if ui.button("Сохранить имя").clicked() {
+                    if let Some(n) = &mut self.net {
+                        if let Err(e) = n.rename(&self.data, &self.name_edit) { self.status = e.to_string(); }
+                        else { self.name_edit = n.who.name.clone(); }
+                    }
+                }
+                ui.label("Цвет локального аватара");
+                ui.horizontal(|ui| { for i in 0..4 {
+                    if ui.selectable_label(self.avatar == i, RichText::new("●").size(23.0).color(avatar_color(i))).clicked() { self.avatar = i; }
+                }});
+                ui.separator();
                 ui.label("Скорость исходящей передачи (на файл)");
                 ui.selectable_value(&mut self.unlimited, true, "∞  Без ограничений");
                 ui.selectable_value(&mut self.unlimited, false, "Ограничить скорость");
@@ -209,6 +321,17 @@ impl eframe::App for Easy {
                 ui.label("Предварительная версия: трафик не зашифрован.");
             });
             self.settings = open;
+            self.save_settings();
+        }
+        if let Some((name, texture)) = &self.preview {
+            let mut open = true;
+            egui::Window::new(name.clone()).open(&mut open).constrain_to(safe).show(ctx, |ui| {
+                let max = egui::vec2((safe.width() - 45.0).max(40.0), (safe.height() - 100.0).max(40.0));
+                let size = texture.size_vec2();
+                let scale = (max.x / size.x).min(max.y / size.y).min(1.0);
+                ui.image((texture.id(), size * scale));
+            });
+            if !open { self.preview = None; }
         }
         if let Some(o) = self.offers.front() {
             let mut decision = None;
@@ -220,6 +343,30 @@ impl eframe::App for Easy {
             if let Some(d) = decision { if let Some(o) = self.offers.pop_front() { let _ = o.reply.try_send(d); } }
         }
     }
+}
+fn online(chat: &Chat) -> bool { chat.seen.map(|t| t.elapsed() < Duration::from_secs(12)).unwrap_or(false) }
+fn initials(name: &str) -> String { name.chars().filter(|c| c.is_alphanumeric()).take(2).flat_map(char::to_uppercase).collect() }
+fn avatar_color(i: u8) -> Color32 {
+    [Color32::from_rgb(65, 113, 169), Color32::from_rgb(53, 134, 106), Color32::from_rgb(133, 98, 167), Color32::from_rgb(156, 112, 52)][(i % 4) as usize]
+}
+fn accent(dark: bool) -> Color32 { if dark { Color32::from_rgb(246, 221, 78) } else { Color32::from_rgb(135, 105, 0) } }
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.panel_fill = if dark { Color32::from_rgb(20, 25, 32) } else { Color32::from_rgb(248, 249, 251) };
+    v.window_fill = v.panel_fill;
+    v.selection.bg_fill = if dark { Color32::from_rgb(78, 70, 32) } else { Color32::from_rgb(255, 238, 154) };
+    v.selection.stroke.color = accent(dark);
+    ctx.set_visuals(v);
+}
+#[cfg(not(target_os = "android"))]
+fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    let command = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let command = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let command = "xdg-open";
+    std::process::Command::new(command).arg(path).spawn().map(|_| ())
 }
 #[cfg(not(target_os = "android"))]
 pub fn desktop() -> eframe::Result<()> {
