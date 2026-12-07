@@ -1,4 +1,4 @@
-name: Build Easy alpha
+name: Build Druzhok
 on:
   push:
     branches: [main]
@@ -71,6 +71,8 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$APK"
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c 4 "$APK"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | grep -F "launchable-activity: name='org.easy.lan.EasyActivity'"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | grep -F "application-label:'Дружок'"
+          unzip -l "$APK" | grep -F "druzhok.png"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump xmltree "$APK" AndroidManifest.xml | grep -F "org.easy.lan.EasyService"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump xmltree "$APK" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
           grep -E "android:hasCode.*0xffffffff" "$RUNNER_TEMP/manifest.txt"
@@ -112,3 +114,48 @@ jobs:
             android-picker.png
             android-activities.log
           if-no-files-found: ignore
+
+  release:
+    needs: [windows, android]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check release version and signing configuration
+        id: release_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.EASY_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.EASY_KEYSTORE_PASSWORD }}
+        run: |
+          if ! grep -Fx 'version = "1.0.0"' Cargo.toml || gh release view v1.0.0 >/dev/null 2>&1; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$SIGNING_KEY" ] || [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::warning::Release skipped: stable Android signing key is not configured."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: steps.release_check.outputs.publish == 'true'
+        with:
+          name: Easy-Windows-x64
+          path: release/windows
+      - uses: actions/download-artifact@v4
+        if: steps.release_check.outputs.publish == 'true'
+        with:
+          name: Easy-Android-arm64-alpha
+          path: release/android
+      - name: Publish stable release
+        if: steps.release_check.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          cp release/windows/easy.exe dist/Druzhok-Windows-x64.exe
+          cp release/android/Easy.apk dist/Druzhok-Android-arm64.apk
+          gh release create v1.0.0 dist/Druzhok-Windows-x64.exe dist/Druzhok-Android-arm64.apk --target "$GITHUB_SHA" --title "Дружок 1.0.0" --notes-file RELEASE_NOTES.md

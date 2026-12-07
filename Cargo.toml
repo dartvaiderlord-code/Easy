@@ -1,6 +1,6 @@
 [package]
 name = "easy"
-version = "0.12.1"
+version = "1.0.0"
 edition = "2021"
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -34,7 +34,7 @@ build_targets = ["aarch64-linux-android"]
 min_sdk_version = 23
 target_sdk_version = 34
 [package.metadata.android.application]
-label = "Easy"
+label = "Дружок"
 has_code = true
 extract_native_libs = true
 [package.metadata.android.application.activity]
@@ -44,6 +44,8 @@ config_changes = "orientation|keyboardHidden|screenSize|screenLayout|uiMode"
 name = "android.permission.INTERNET"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.ACCESS_NETWORK_STATE"
+[target.'cfg(windows)'.build-dependencies]
+winresource = "=0.1.34"
 [profile.release]
 opt-level = 3
 lto = "thin"

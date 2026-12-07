@@ -140,11 +140,8 @@ public final class EasyActivity extends Activity {
             }catch(Exception e){android.util.Log.e("Easy","Native state",e);}
         });
     }
-    private static final String LOGO="iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAkFBMVEWcmgpjbRMqXQllhx9tlFTK8JL73hCw0Jz////H75Hn8qDTogDQ8qC964Pg5uabrp+Jt2uj0XmTawC964RpfEX95l6z5nzOegC77Iv//38A/wB+l4K863///wDN8pcAAADD7YjU9aO96oL82AH6+vv6xwD5uAC76X78qABtgjLV9aT8mQBNdRDN8pfV9aRSdy2O73PzAAAAMHRSTlP9/f39/Vf8+AGo5v0eW/39/fz9r/39F/0ZAgH9XAH8APz8+/z9/Pz8/P1m/P24vP3FciDsAAAD5UlEQVR42q2XC3eiOhSFExJACfXVsXVeNAaDOtDh//+7OXmSIHTovbNXq11d7i/7nBMwoLdJrUCjf/i/4k+it79o9eBbfQ7wNwWAMl3/ntO7VmHe1mk5ASh/Fed5VVWlX6yKAeEAaTHpmlVRxoB0ZtkPlIaA9NN2UDkAyvP5PxBMFRrwe8r+IYCrl7UDlJ+29wl3RSjAenl6saOk75Mk2bs+AqAslgIETZKu078aULwYwNL+7ZIOIULInXRJ7gaBJmY4sz5NiPFjCMF1J1MN+LV0fWVH93sHFRC/mRYDeAKLI3TvEoxtC2YA1VwA8JNOK+l1AaaErzFguOjOamYUlqU0h4r75I46Au1LsBoiB5kEqxHAbqEz3xGMEJNSMkR6KmACsDTusPfzqQRD4g6xOjtmNSjLJOrUwkZEqPjTAJc+71F9LIriWFvJBAonyk2hf5wHCcISnJ92WXG5FFnthcB7z91AIsDbI4Cio7KHqhGWDJNg9akElk9QcdmAJVSt0zBMI8JDDzRA+Yu6Jtt80HeiGyEliggAWI17cKbgP9YZ2l5CUZZpgDzQis/0wPRvR44XFRdH/ssWGUBzw3y+iWp+0H9d7l37Nk69NCU0Dd7PAtR3B2Fm7xjAFt+NSGZ7AAmmAZUroLbDNwBmdqLdTCpAi/lMDzSgb9zOMQBihsi8/zbfRL2DSR0BNlsjijwAi48AlMWAYIp6hqoCwUf7wALM7V7OALbIBmj7aCc+OYC9BnE9Ddj0jfY3NxYARJDAAsgIkH8xwsz6b69DD0WYwMwgRyPAFkmnRunWHnbV1BjtbSzHUo4BjZF+v93acBvpBNFGEgCwBGlLoEYYGf9r1EOhASvfAzUFaREynsKFIlVAi4cKBGg0hUp00hHk6Grc4FEAMQGAW0Htm4Y3D4A26IBwANtEcye/H70fbj0hYfOFKT8N/NerGHpgAH02BACCu5RBGCMowF5HQtj1xwl4Z6fdRLM3Gvzc2x9K6Bl8zs892kBBfme+Qg0jQN5jjA+th/jFVf+9n1u7eql+RACYo8gpZsoRuVt26PdVlP6qAlxtgjQ6EuT9gbXtzalt29dDv6uqUfnKfxVPbz/VIWt8lIBCgKHE2OsBvtD4Q/vEVTNO9pg3Ps3sqWqHUk93oop3jzWrGvLSHTQfj7Eiz/c5DCr4JgOr30K+BeaoG9ntlRp/kcf1uwQnd9gOI/CPNIwAVD0Px/1iCWA0gip/GR44ymoBQcTbULyEjzzlcoDNb/3+oat8X1qEyi+q59P4se+UFtVSifzpZeLB85Sm717r9zX8wHugZ6unwf5vH30Dffv2PwGf0B+/odjw5gdBHgAAAABJRU5ErkJggg==";
-    private android.graphics.Bitmap logo;
     private View brandLogo(){
-        if(logo==null){byte[] bytes=android.util.Base64.decode(LOGO,android.util.Base64.DEFAULT);logo=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length);}
-        ImageView mark=new ImageView(this);mark.setImageBitmap(logo);mark.setScaleType(ImageView.ScaleType.FIT_CENTER);mark.setContentDescription("Easy");return mark;
+        ImageView mark=new ImageView(this);int id=getResources().getIdentifier("druzhok","drawable",getPackageName());if(id!=0)mark.setImageResource(id);mark.setScaleType(ImageView.ScaleType.FIT_CENTER);mark.setContentDescription("Дружок");return mark;
     }
     private int bg(){return composerDark?0xff272a28:0xfff8f7f3;}
     private int surface(){return composerDark?0xff3d453e:0xffeee9dd;}
@@ -216,7 +213,7 @@ public final class EasyActivity extends Activity {
     private void closeComposer(){
         View focus=getCurrentFocus();if(focus!=null){android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);imm.hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}
     }
-    public void easyCopyText(String text){runOnUiThread(()->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("Easy",text));});}
+    public void easyCopyText(String text){runOnUiThread(()->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("Дружок",text));});}
     private String pickKey(JSONObject row){return row.optString("peer")+":"+row.optInt("index")+":"+row.optString("stamp");}
     private final class PickBox extends LinearLayout{
         final JSONObject item;final int baseColor;final int radius;boolean painted=false,lastPicked=false;
@@ -319,7 +316,7 @@ public final class EasyActivity extends Activity {
         }
         else if("home".equals(screen)){
             header.addView(brandLogo(),new LinearLayout.LayoutParams(dp(38),dp(38)));
-            title=heading("Easy");title.setTextColor(accent());title.setPadding(dp(9),0,0,0);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+            title=heading("Дружок");title.setTextColor(accent());title.setPadding(dp(9),0,0,0);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
             addIcon(header,"search","Поиск",()->searchDialog());addIcon(header,"folder","Файлы",()->action("gallery","value",true));addIcon(header,"settings","Настройки",()->{localSettings=true;buildScreen();});
         }else{
             addIcon(header,"back","Назад",()->{rememberDraft();closeComposer();action("back");});
@@ -369,7 +366,7 @@ public final class EasyActivity extends Activity {
         EditText limit=new EditText(this);limit.setTextColor(fg());limit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);limit.setText(String.valueOf(state.optInt("limit",100)));limit.setEnabled(!unlimited.isChecked());content.addView(limit);
         unlimited.setOnCheckedChangeListener((v,on)->{limit.setEnabled(!on);action("settings","unlimited",on);});
         Button apply=new Button(this);apply.setText("Скорость, Мбит/с — сохранить");apply.setOnClickListener(v->{try{action("settings","limit",Math.max(1,Math.min(10000,Integer.parseInt(limit.getText().toString()))));}catch(Exception e){toast("Введите число от 1 до 10000");}});content.addView(apply);
-        content.addView(label("Easy "+state.optString("version")+" · локальная сеть, трафик не зашифрован",12,muted()));
+        content.addView(label("Дружок "+state.optString("version")+" · локальная сеть, трафик не зашифрован",12,muted()));
     }
     private void buildComposer(){
         LinearLayout box=column();box.setBackgroundColor(bg());root.addView(box,new LinearLayout.LayoutParams(-1,-2));

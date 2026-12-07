@@ -88,3 +88,6 @@ Android and desktop now have a separate file-manager view with per-peer folders,
 
 ## 0.12.1
 Tap messages or file cards to select multiple items. The action toolbar replaces per-item menus; copy text or filenames, open/save a single file, or confirm local deletion. Tap blank space to clear selection. Long-press message text on Android for standard Android text selection. Device icons can be changed by tapping the avatar; overrides are stored locally by peer ID, not display name.
+
+## 1.0.0 — Дружок
+The public-facing name and icon changed. Internal package, protocol and storage identifiers remain Easy for compatibility. See RELEASE_NOTES.md. Stable release publishing requires passing Android and Windows jobs and the configured persistent Android signing key.

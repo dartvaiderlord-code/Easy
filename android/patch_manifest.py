@@ -10,6 +10,8 @@ app = root.find("application")
 # Custom Java Activity/Service require the DEX class loader.
 assert app is not None
 app.set(a("hasCode"), "true")
+app.set(a("label"), "Дружок")
+app.set(a("icon"), "@drawable/druzhok")
 app.set(a("extractNativeLibs"), "true")
 for activity in app.findall("activity"):
     if activity.get(a("name")) in ("org.easy.lan.EasyActivity", ".EasyActivity"):

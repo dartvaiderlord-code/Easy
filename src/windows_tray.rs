@@ -5,18 +5,12 @@ pub struct Tray { _icon: TrayIcon, open: MenuItem, quit: MenuItem, notifications
 impl Tray {
     pub fn new(ctx: &egui::Context) -> Result<Self, Box<dyn std::error::Error>> {
         let menu = Menu::new();
-        let open = MenuItem::new("Открыть Easy", true, None);
+        let open = MenuItem::new("Открыть Дружок", true, None);
         let quit = MenuItem::new("Выйти", true, None);
         menu.append(&open)?;
         menu.append(&quit)?;
-        let mut rgba = Vec::with_capacity(32 * 32 * 4);
-        for y in 0_i32..32 { for x in 0_i32..32 {
-            let inside = (x-16)*(x-16) + (y-16)*(y-16) <= 14*14;
-            let letter = (x >= 11 && x <= 13 && y >= 8 && y <= 23) ||
-                (x >= 11 && x <= 21 && ((8..=10).contains(&y) || (15..=17).contains(&y) || (21..=23).contains(&y)));
-            rgba.extend_from_slice(if !inside { &[0,0,0,0] } else if letter { &[255,255,255,255] } else { &[230,189,32,255] });
-        }}
-        let icon = TrayIconBuilder::new().with_tooltip("Easy · локальная сеть")
+        let rgba=crate::brand::image().map(|im|image::imageops::resize(&im,32,32,image::imageops::FilterType::Lanczos3).into_raw()).unwrap_or_else(||vec![0;32*32*4]);
+        let icon = TrayIconBuilder::new().with_tooltip("Дружок · локальная сеть")
             .with_icon(Icon::from_rgba(rgba, 32, 32)?).with_menu(Box::new(menu))
             .with_menu_on_left_click(false).build()?;
         // Poll the standard event channels in the regular repaint loop.

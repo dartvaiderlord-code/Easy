@@ -1418,7 +1418,7 @@ impl eframe::App for Easy {
             egui::TopBottomPanel::top("top").show_separator_line(false).show(ctx,|ui|{
                 ui.horizontal(|ui|{
                     if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
-                    ui.heading(RichText::new("Easy").color(accent(self.dark)).size(25.0).strong());
+                    ui.heading(RichText::new("Дружок").color(accent(self.dark)).size(25.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         if chat_ui::icon(ui,"settings",true).on_hover_text("Настройки").clicked(){self.settings=!self.settings;}
                         if chat_ui::icon(ui,"folder",true).on_hover_text("Файлы").clicked(){if self.gallery{self.gallery=false;}else{self.open_gallery(None,true);}}
@@ -1545,7 +1545,7 @@ impl eframe::App for Easy {
                 }
                 ui.label(RichText::new("Применяется к новым передачам").weak().small());
                 ui.collapsing("О приложении",|ui|{
-                    ui.label(format!("Easy {}",env!("CARGO_PKG_VERSION")));
+                    ui.label(format!("Дружок {}",env!("CARGO_PKG_VERSION")));
                     ui.label(format!("Файлы: {}", self.data.join("received").display()));
                 });
                 ui.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
@@ -1718,7 +1718,9 @@ fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
 #[cfg(not(target_os = "android"))]
 pub fn desktop() -> eframe::Result<()> {
     let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Easy");
-    eframe::run_native("Easy", eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 650.0]).with_min_inner_size([350.0, 450.0]), ..Default::default() }, Box::new(move |cc| Ok(Box::new(Easy::new(cc, base)))))
+    let mut viewport=egui::ViewportBuilder::default().with_inner_size([960.0,650.0]).with_min_inner_size([350.0,450.0]);
+    if let Some(im)=brand::image(){let (width,height)=im.dimensions();viewport=viewport.with_icon(egui::IconData{rgba:im.into_raw(),width,height});}
+    eframe::run_native("Дружок", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(Easy::new(cc, base)))))
 }
 #[cfg(target_os="android")]
 fn android_repaint_timer(ctx:egui::Context)->std::sync::mpsc::SyncSender<Instant>{
