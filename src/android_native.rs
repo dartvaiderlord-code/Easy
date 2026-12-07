@@ -17,7 +17,7 @@ fn snapshot(e:&Easy,limit:usize,file_limit:usize,active:bool)->Value{
     let mut keys:Vec<_>=e.chats.keys().collect();
     keys.sort_by_key(|k|(!online(&e.chats[*k]),std::cmp::Reverse(e.chats[*k].messages.last().map(|m|m.time).unwrap_or(0)),e.chats[*k].peer.who.name.to_lowercase()));
     let devices:Vec<_>=keys.into_iter().map(|k|{
-        let c=&e.chats[k];json!({"id":k,""name":c.peer.who.name,"icon":e.peer_icon(k,&c.peer.who.name),"online":online(c),"last":c.messages.last().map(|m|m.summary().chars().take(80).collect::<String>()).unwrap_or_default()})
+        let c=&e.chats[k];json!({"id":k,"name":c.peer.who.name,"icon":e.peer_icon(k,&c.peer.who.name),"online":online(c),"last":c.messages.last().map(|m|m.summary().chars().take(80).collect::<String>()).unwrap_or_default()})
     }).collect();
     let (messages,older,name,connected)=if let Some((id,c))=e.selected.as_ref().and_then(|id|e.chats.get(id).map(|c|(id,c))){
         let start=c.messages.len().saturating_sub(limit);
