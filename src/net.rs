@@ -21,7 +21,7 @@ pub struct Identity { pub id: String, pub name: String }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Peer { pub who: Identity, pub addr: IpAddr }
 #[derive(Serialize, Deserialize)]
-struct Beacon { magic: String, who: Identity }
+struct Beacon { magic: String, who: Identity, #[serde(default)] reply: bool }
 #[derive(Serialize, Deserialize)]
 struct Header { magic: String, who: Identity, body: Body }
 #[derive(Serialize, Deserialize)]
@@ -39,7 +39,7 @@ pub enum Event {
     Progress { peer: String, done: u64, total: u64, mbps: f64 },
     Error(String),
 }
-pub struct Network { stop: Arc<AtomicBool>, pub who: Identity, shared_who: Arc<RwLock<Identity>>, auto_accept: Arc<AtomicBool>, tx: SyncSender<Event> }
+pub struct Network { stop: Arc<AtomicBool>, pub who: Identity, shared_who: Arc<RwLock<Identity>>, auto_accept: Arc<AtomicBool>, known: Arc<RwLock<std::collections::HashMap<IpAddr,Instant>>>, tx: SyncSender<Event> }
 impl Drop for Network { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); } }
 fn invalid(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, s) }
 fn valid(w: &Identity) -> bool { Uuid::parse_str(&w.id).is_ok() && !w.name.is_empty() && w.name.len() <= 128 }
@@ -110,6 +110,7 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
     let h = read_header(&mut s)?;
     if h.who.id == own { return Err(invalid("Self connection")); }
     let peer = Peer { who: h.who, addr };
+    emit(tx,Event::Seen(peer.clone()));
     match h.body {
         Body::Text(text) => {
             if text.len() > TEXT_MAX { return Err(invalid("Message too long")); }
@@ -165,6 +166,11 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
     }
     Ok(())
 }
+fn remember_ip(known:&RwLock<std::collections::HashMap<IpAddr,Instant>>,ip:IpAddr){
+    if !ip.is_ipv4()||ip.is_unspecified()||ip.is_multicast(){return;}
+    let mut p=known.write().unwrap();
+    if p.len()<64||p.contains_key(&ip){p.insert(ip,Instant::now());}
+}
 impl Network {
     pub fn start(who: Identity, dir: PathBuf, tx: SyncSender<Event>, accept: bool) -> io::Result<Self> {
         let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
@@ -175,19 +181,32 @@ impl Network {
         let stop = Arc::new(AtomicBool::new(false));
         let auto_accept = Arc::new(AtomicBool::new(accept));
         let shared_who = Arc::new(RwLock::new(who.clone()));
-        let (st, t, w) = (stop.clone(), tx.clone(), shared_who.clone());
+        let known=Arc::new(RwLock::new(std::collections::HashMap::<IpAddr,Instant>::new()));
+        let (st, t, w, peers) = (stop.clone(), tx.clone(), shared_who.clone(), known.clone());
         thread::spawn(move || {
             let own_id = w.read().unwrap().id.clone();
             let mut last: Option<Instant> = None; let mut buf = [0u8; 1024];
             while !st.load(Ordering::Relaxed) {
                 if last.map_or(true, |v| v.elapsed() >= Duration::from_secs(3)) {
-                    if let Ok(packet) = serde_json::to_vec(&Beacon { magic: MAGIC.into(), who: w.read().unwrap().clone() }) {
+                    if let Ok(packet) = serde_json::to_vec(&Beacon { magic: MAGIC.into(), who: w.read().unwrap().clone(), reply:false }) {
                         let _ = udp.send_to(&packet, (Ipv4Addr::BROADCAST, PORT));
+                        let targets:Vec<_>={
+                            let mut p=peers.write().unwrap();
+                            p.retain(|_,seen|seen.elapsed()<Duration::from_secs(300));
+                            p.keys().copied().take(64).collect()
+                        };
+                        for ip in targets {let _=udp.send_to(&packet,SocketAddr::new(ip,PORT));}
                     } last = Some(Instant::now());
                 }
                 if let Ok((n, addr)) = udp.recv_from(&mut buf) {
                     if let Ok(b) = serde_json::from_slice::<Beacon>(&buf[..n]) {
                         if b.magic == MAGIC && valid(&b.who) && b.who.id != own_id {
+                            remember_ip(&peers,addr.ip());
+                            if !b.reply {
+                                if let Ok(packet)=serde_json::to_vec(&Beacon{magic:MAGIC.into(),who:w.read().unwrap().clone(),reply:true}){
+                                    let _=udp.send_to(&packet,SocketAddr::new(addr.ip(),PORT));
+                                }
+                            }
                             emit(&t, Event::Seen(Peer { who: b.who, addr: addr.ip() }));
                         }
                     }
@@ -213,8 +232,9 @@ impl Network {
                 }
             }
         });
-        Ok(Self { stop, who, shared_who, auto_accept, tx })
+        Ok(Self { stop, who, shared_who, auto_accept, known, tx })
     }
+    pub fn remember(&self,ip:IpAddr){remember_ip(&self.known,ip);}
     pub fn set_auto_accept(&self, value: bool) { self.auto_accept.store(value, Ordering::Relaxed); }
     pub fn send_queued(&self, peer: Peer, id: String, text: String) {
         let (who, tx) = (self.who.clone(), self.tx.clone());
@@ -433,6 +453,14 @@ fn send_one(who: &Identity, peer: &Peer, path: PathBuf, limit: u32, tx: &SyncSen
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn beacon_backwards_compatible() {
+        let who=Identity{id:Uuid::new_v4().to_string(),name:"phone".into()};
+        let old=serde_json::json!({"magic":MAGIC,"who":who});
+        let b:Beacon=serde_json::from_value(old).unwrap();
+        assert!(!b.reply);
+        let reply=Beacon{magic:MAGIC.into(),who:b.who,reply:true};
+        assert!(serde_json::from_slice::<Beacon>(&serde_json::to_vec(&reply).unwrap()).unwrap().reply);
+    }
     #[test] fn exact_copy() {
         let data = vec![42; BLOCK * 3 + 17]; let mut out = Vec::new();
         copy_stream(&data[..], &mut out, data.len() as u64, 0, |_,_|{}).unwrap();

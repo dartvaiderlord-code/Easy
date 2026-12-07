@@ -53,7 +53,7 @@ pub fn video_thumb(app:&AndroidApp,path:&std::path::Path,out:&std::path::Path)->
 
 #[derive(serde::Deserialize,Default)]
 #[serde(default)]
-pub struct ComposerState {pub key:String,pub text:String,pub send:bool,pub bottom:i32}
+pub struct ComposerState {pub key:String,pub text:String,pub send:bool,pub top:i32,pub bottom:i32,pub height:i32}
 pub fn composer_read(app:&AndroidApp)->Result<ComposerState,String>{
     (||->Result<ComposerState,Box<dyn std::error::Error>>{
         let vm=unsafe{JavaVM::from_raw(app.vm_as_ptr().cast())}?;
@@ -70,3 +70,5 @@ pub fn composer_read(app:&AndroidApp)->Result<ComposerState,String>{
 }
 pub fn composer(app:&AndroidApp,key:&str,text:&str,geometry:&str,dark:bool)->Result<(),String>{call(app,"easyComposer",&[key,text,geometry,if dark{"1"}else{"0"}])}
 pub fn composer_clear(app:&AndroidApp,key:&str,text:&str)->Result<(),String>{call(app,"easyComposerClear",&[key,text])}
+
+pub fn composer_focus(app:&AndroidApp,key:&str,text:&str)->Result<(),String>{call(app,"easyComposerFocus",&[key,text])}

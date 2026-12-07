@@ -49,6 +49,10 @@ struct Easy {
     #[cfg(target_os="android")]
     composer_bottom: i32,
     #[cfg(target_os="android")]
+    composer_top: i32,
+    #[cfg(target_os="android")]
+    composer_surface_height: i32,
+    #[cfg(target_os="android")]
     composer_rect: Option<egui::Rect>,
     #[cfg(target_os="android")]
     text_pending: Option<native_input::Pending>,
@@ -113,6 +117,10 @@ impl Easy {
             #[cfg(target_os="android")]
             composer_bottom:0,
             #[cfg(target_os="android")]
+            composer_top:0,
+            #[cfg(target_os="android")]
+            composer_surface_height:0,
+            #[cfg(target_os="android")]
             composer_rect:None,
             #[cfg(target_os="android")]
             text_pending: None,
@@ -133,6 +141,7 @@ impl Easy {
         }
     }
     fn chat(&mut self, peer: Peer) -> &mut Chat {
+        if let Some(n)=&self.net{n.remember(peer.addr);}
         let c = self.chats.entry(peer.who.id.clone()).or_insert_with(|| Chat { peer: peer.clone(), seen: Some(Instant::now()), messages: Vec::new() });
         c.peer = peer; c.seen = Some(Instant::now()); c
     }
@@ -363,6 +372,7 @@ impl Easy {
                 continue;
             }
             let key = item.peer.who.id.clone();
+            self.chat(item.peer.clone());
             let id = item.message.id.clone();
             let duplicate = self.chats.get(&key).map(|c| c.messages.iter().any(|m| !m.mine && m.id == id)).unwrap_or(false);
             if duplicate { let _ = std::fs::remove_file(path); continue; }
@@ -371,7 +381,7 @@ impl Easy {
             if self.save_history() {
                 let _ = std::fs::remove_file(path);
                 self.progress.remove(&key);
-                if self.selected.is_none() { self.selected = Some(key); }
+                // Keep device list open until user selects a chat.
                 #[cfg(target_os = "windows")]
                 if !ctx.input(|i| i.focused) { ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)); }
             } else {
@@ -820,7 +830,7 @@ impl Easy {
         }
         if self.show_files{if ui.button("Показать все сообщения").clicked(){self.show_files=false;}}
         let filter = self.chat_search.trim().to_lowercase();
-        let room = (ui.available_height() - 62.0 - if self.progress.contains_key(&id) {24.0}else{0.0}).max(24.0);
+        let room = (ui.available_height() - 54.0 - if self.progress.contains_key(&id) {24.0}else{0.0}).max(24.0);
         let mut preview_request = None;
         let mut play_request = None;
         let mut retry_file = None;
@@ -839,7 +849,8 @@ impl Easy {
                     ui.with_layout(layout, |ui| {
                         let fill=if mine{Color32::from_rgb(216,236,108)}else if self.dark{Color32::from_rgb(39,44,54)}else{Color32::from_rgb(234,237,242)};
                         let ink=if mine{Color32::from_rgb(28,38,19)}else if self.dark{Color32::from_rgb(237,240,245)}else{Color32::from_rgb(28,34,43)};
-                        egui::Frame::new().fill(fill).corner_radius(15).inner_margin(8).show(ui, |ui| {
+                        let media=matches!(&message.content,Content::File{name,..} if matches!(Kind::from_name(name),Kind::Photo|Kind::Video));
+                        egui::Frame::new().fill(fill).corner_radius(15).inner_margin(if media{3}else{8}).show(ui, |ui| {
                             ui.visuals_mut().override_text_color=Some(ink);
                             ui.set_max_width((ui.available_width() * 0.78).clamp(80.0,440.0));
                             match &message.content {
@@ -866,8 +877,14 @@ impl Easy {
                                             if kind==Kind::Photo {preview_request=Some((name.clone(),path.clone()));}
                                             else {play_request=Some((name.clone(),path.clone()));}
                                         }
-                                        ui.label(RichText::new(name).color(ink).size(13.0));
-                                        ui.label(RichText::new(format!("{:.2} МБ · {} · {}",*len as f64/1e6,kind.label(),chat_ui::time_label(message.time))).color(ink).size(11.0));
+                                        if !media{
+                                            ui.label(RichText::new(name).color(ink).size(13.0));
+                                            ui.label(RichText::new(format!("{:.2} МБ · {}",*len as f64/1e6,kind.label())).color(ink).size(11.0));
+                                        }
+                                        ui.horizontal(|ui|{
+                                            ui.label(RichText::new(chat_ui::time_label(message.time)).color(ink).size(10.0));
+                                            if message.mine{chat_ui::delivery(ui,message.pending,ink);}
+                                        });
                                         if message.mine && message.pending {
                                             if let Some(error)=&message.file_error {
                                                 ui.label(RichText::new(error).weak().small());
@@ -875,22 +892,24 @@ impl Easy {
                                             } else if let Some(mid)=&message.id {
                                                 if let Some((done,total,mbps))=self.file_progress.get(&(id.clone(),mid.clone())) {
                                                     ui.add(egui::ProgressBar::new(if *total==0 {1.0} else {*done as f32 / *total as f32}).text(format!("{:.1} Мбит/с",mbps)));
-                                                } else {ui.label(RichText::new("В очереди · докачка автоматически").weak().small());}
+                                                }
                                             }
-                                        } else if message.mine {ui.label(RichText::new("Доставлено").weak().small());}
+                                        }
                                         if kind==Kind::Audio && ui.button("Воспроизвести").clicked(){play_request=Some((name.clone(),path.clone()));}
-                                        ui.menu_button("Действия",|ui|{
-                                            #[cfg(not(target_os="android"))]
-                                            if ui.button("Показать в папке").clicked(){folder_request=path.parent().map(|p|p.to_path_buf());ui.close_menu();}
-                                            #[cfg(target_os="android")]
-                                            if ui.button("Сохранить как…").clicked(){export_request=Some((name.clone(),path.clone()));ui.close_menu();}
-                                        });
+                                        if !media {
+                                            ui.menu_button("Файл",|ui|{
+                                                #[cfg(not(target_os="android"))]
+                                                if ui.button("Показать в папке").clicked(){folder_request=path.parent().map(|p|p.to_path_buf());ui.close_menu();}
+                                                #[cfg(target_os="android")]
+                                                if ui.button("Сохранить как…").clicked(){export_request=Some((name.clone(),path.clone()));ui.close_menu();}
+                                            });
+                                        }
                                     });
                                 }
                             }
                         });
                     });
-                    ui.add_space(5.0);
+                    ui.add_space(2.0);
                 }
             }
         });
@@ -924,9 +943,16 @@ impl Easy {
             let width=(ui.available_width()-96.0).max(35.0);
             #[cfg(target_os="android")]
             {
-                let (r,_)=ui.allocate_exact_size(egui::vec2(width,42.0),egui::Sense::hover());
+                let(r,click)=ui.allocate_exact_size(egui::vec2(width,42.0),egui::Sense::click());
                 ui.painter().rect_filled(r,21.0,ui.visuals().widgets.inactive.bg_fill);
+                let label=if self.draft.is_empty(){"Сообщение".into()}else{self.draft.chars().take(64).collect::<String>()};
+                ui.painter().with_clip_rect(r.shrink(5.0)).text(r.left_center()+egui::vec2(12.0,0.0),egui::Align2::LEFT_CENTER,label,egui::FontId::proportional(14.0),ui.visuals().text_color());
                 self.composer_rect=Some(r);
+                if click.clicked(){
+                    if let Some(app)=&self.android_app{
+                        if let Err(e)=android_files::composer_focus(app,&id,&self.draft){self.status=e;}
+                    }
+                }
             }
             #[cfg(not(target_os="android"))]
             let input=ui.add_sized([width,42.0],egui::TextEdit::singleline(&mut self.draft).hint_text("Сообщение").margin(egui::vec2(12.0,10.0)));
@@ -961,6 +987,7 @@ impl eframe::App for Easy {
             if let Some(app)=&self.android_app{
                 if let Ok(state)=android_files::composer_read(app){
                     self.composer_bottom=state.bottom;
+                    self.composer_top=state.top;self.composer_surface_height=state.height;
                     if self.selected.as_ref()==Some(&state.key){
                         self.draft=state.text;
                         if state.send&&!self.draft.trim().is_empty(){
@@ -984,43 +1011,16 @@ impl eframe::App for Easy {
             // NativeActivity surfaces may include the status and navigation bars.
             // Respect the reported content rect, retaining a conservative fallback
             // when an OEM reports an empty or full-surface rectangle.
-            let scale = ctx.pixels_per_point().max(0.1);
-            let mut top = 18.0_f32;
-            let mut bottom = 18.0_f32;
-            let mut left = 0.0_f32;
-            let mut right = 0.0_f32;
-            if let Some(app) = &self.android_app {
-                let r = app.content_rect();
-                let w = safe.width() * scale;
-                let h = safe.height() * scale;
-                if r.right > r.left && r.bottom > r.top &&
-                    r.left >= 0 && r.top >= 0 &&
-                    r.right as f32 <= w + 2.0 && r.bottom as f32 <= h + 2.0 {
-                    top = top.max(r.top as f32 / scale);
-                    bottom = bottom.max((h - r.bottom as f32).max(0.0) / scale);
-                    left = r.left as f32 / scale;
-                    right = (w - r.right as f32).max(0.0) / scale;
-                }
-            }
-            // Avoid consuming the whole viewport when the IME is visible.
-            if self.composer_bottom>0 {let ime=(safe.height()-self.composer_bottom as f32/scale).max(0.0);bottom=bottom.max(ime);}
-            top = top.min(safe.height() * 0.12);
-            bottom = bottom.min((safe.height() - top - 120.0).max(0.0));
-            left = left.min(safe.width() * 0.2);
-            right = right.min(safe.width() * 0.2);
-            let frame = egui::Frame::new().fill(ctx.style().visuals.panel_fill);
-            egui::TopBottomPanel::top("android_status_inset").exact_height(top)
-                .frame(frame).show(ctx, |_| {});
-            egui::TopBottomPanel::bottom("android_navigation_inset").exact_height(bottom)
-                .frame(frame).show(ctx, |_| {});
-            if left > 0.0 {
-                egui::SidePanel::left("android_left_inset").exact_width(left).resizable(false)
-                    .frame(frame).show(ctx, |_| {});
-            }
-            if right > 0.0 {
-                egui::SidePanel::right("android_right_inset").exact_width(right).resizable(false)
-                    .frame(frame).show(ctx, |_| {});
-            }
+            let scale=ctx.pixels_per_point().max(0.1);
+            let (top,bottom)=if self.composer_surface_height>0 &&
+                (self.composer_surface_height as f32-safe.height()*scale).abs()<32.0 {
+                ((self.composer_top as f32/scale).clamp(0.0,28.0),
+                 (self.composer_bottom as f32/scale).clamp(0.0,(safe.height()-150.0).max(0.0)))
+            }else{(0.0,0.0)};
+            let left=0.0;let right=0.0;
+            let frame=egui::Frame::new().fill(ctx.style().visuals.panel_fill);
+            if top>0.0{egui::TopBottomPanel::top("android_status_inset").exact_height(top).frame(frame).show(ctx,|_|{});}
+            if bottom>0.0{egui::TopBottomPanel::bottom("android_navigation_inset").exact_height(bottom).frame(frame).show(ctx,|_|{});}
             safe.min += egui::vec2(left, top);
             safe.max -= egui::vec2(right, bottom);
         }

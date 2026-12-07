@@ -8,7 +8,7 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let dark=ui.visuals().dark_mode;
     let bg=if name=="send" {Color32::from_rgb(241,245,105)} else if response.hovered() {if dark {Color32::from_rgb(48,53,62)} else {Color32::from_rgb(225,229,234)}} else if dark {Color32::from_rgb(34,39,47)} else {Color32::from_rgb(237,239,243)};
     p.circle_filled(rect.center(),19.0,bg);
-    let color=if name=="send" {Color32::from_rgb(29,34,19)} else {v.fg_stroke.color};
+    let color=if name=="send" {Color32::from_rgb(29,34,19)} else if dark {Color32::from_rgb(230,234,240)} else {v.fg_stroke.color};
     let c=rect.center();
     let at=|x:f32,y:f32| c+Vec2::new(x,y);
     let stroke=Stroke::new(1.8,color);
@@ -72,8 +72,12 @@ impl InlineCache {
         #[cfg(target_os="android")] data:&Path,
     )->bool {
         if !matches!(kind,Kind::Photo|Kind::Video) {return false;}
-        let width=ui.available_width().clamp(72.0,300.0);
-        let (r,response)=ui.allocate_exact_size(Vec2::new(width,width*0.68),egui::Sense::click());
+        let max=ui.available_width().clamp(72.0,265.0);
+        let size=match self.entries.get(path){
+            Some(Thumb::Ready(t))=>{let s=t.size_vec2();s*(max/s.x).min(300.0/s.y)},
+            _=>Vec2::new(max,max*0.68)
+        };
+        let (r,response)=ui.allocate_exact_size(size,egui::Sense::click());
         if !ui.is_rect_visible(r) {return response.clicked();}
         if !self.entries.contains_key(path) && self.active<2 {
             while self.entries.len()>=24 {
@@ -147,3 +151,5 @@ pub fn presence(ui:&mut egui::Ui,online:bool) {
     });
 }
 pub fn time_label(seconds:u64)->String {let m=(seconds/60)%1440;format!("{:02}:{:02}",m/60,m%60)}
+
+pub fn delivery(ui:&mut egui::Ui,pending:bool,color:Color32){let(r,_)=ui.allocate_exact_size(Vec2::new(16.0,12.0),egui::Sense::hover());let p=ui.painter();let c=r.center();let st=Stroke::new(1.4,color);if pending{p.circle_stroke(c,4.5,st);p.line(vec![c+Vec2::new(0.0,-3.0),c,c+Vec2::new(2.0,1.0)],st);}else{for x in [-3.0,3.0]{p.line(vec![c+Vec2::new(x-4.0,0.0),c+Vec2::new(x-1.0,3.0),c+Vec2::new(x+5.0,-4.0)],st);}}}
