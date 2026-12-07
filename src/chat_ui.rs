@@ -91,7 +91,7 @@ impl InlineCache {
         }
     }
     pub fn show(&mut self,ui:&mut egui::Ui,path:&Path,kind:Kind,
-        #[cfg(target_os="android")] app:Option<&winit::platform::android::activity::AndroidApp>,
+        #[cfg(target_os="android")] app:Option<&crate::android_files::AndroidApp>,
         #[cfg(target_os="android")] data:&Path,
     )->(bool,bool) {
         if !matches!(kind,Kind::Photo|Kind::Video) {return (false,false);}

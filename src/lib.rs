@@ -93,14 +93,15 @@ struct Easy {
     #[cfg(target_os = "windows")]
     quitting: bool,
     #[cfg(target_os = "android")]
-    android_app: Option<winit::platform::android::activity::AndroidApp>,
+    android_app: Option<android_files::AndroidApp>,
     #[cfg(target_os = "android")]
     pending_file: Option<android_files::Pending>,
     #[cfg(target_os = "android")]
     background_initialized: bool,
 }
 impl Easy {
-    fn new(cc: &eframe::CreationContext<'_>, data: PathBuf) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, data: PathBuf) -> Self {Self::new_context(&cc.egui_ctx,data)}
+    fn new_context(ctx:&egui::Context,data:PathBuf)->Self {
         let _ = std::fs::create_dir_all(&data);
         let who = net::identity(&data);
         let name_edit = who.name.clone();
@@ -117,13 +118,13 @@ impl Easy {
         let (net, status) = match Network::start(who, data.join("received"), tx, saved.auto_accept) {
             Ok(n) => (Some(n), String::new()), Err(e) => (None, format!("Network: {e}")),
         };
-        let mut style = (*cc.egui_ctx.style()).clone();
+        let mut style = (*ctx.style()).clone();
         style.spacing.item_spacing = egui::vec2(6.0, 6.0);
         style.spacing.button_padding = egui::vec2(10.0, 6.0);
-        cc.egui_ctx.set_style(style);
-        apply_theme(&cc.egui_ctx, saved.dark);
+        ctx.set_style(style);
+        apply_theme(ctx, saved.dark);
         #[cfg(target_os = "windows")]
-        let tray = windows_tray::Tray::new(&cc.egui_ctx).ok();
+        let tray = windows_tray::Tray::new(ctx).ok();
         Self { net, rx, chats, selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
             context_target:None, confirm_delete:None,
             #[cfg(target_os="android")]
@@ -135,7 +136,7 @@ impl Easy {
             groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
             group_inflight: Default::default(), group_retry: HashMap::new(), speed_testing: false, speed_result: String::new(),
             file_inflight: Default::default(), file_retry: HashMap::new(), file_progress: HashMap::new(),
-            gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(), inline_cache: chat_ui::InlineCache::new(), logo: brand::texture(&cc.egui_ctx), search_open:false,chat_menu:false,chat_filter_open:false,
+            gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(), inline_cache: chat_ui::InlineCache::new(), logo: if cfg!(target_os="android"){None}else{brand::texture(ctx)}, search_open:false,chat_menu:false,chat_filter_open:false,
             #[cfg(target_os="android")]
             composer_geometry:String::new(),
             #[cfg(target_os="android")]
@@ -153,7 +154,7 @@ impl Easy {
             #[cfg(target_os="android")]
             composer_reveal:false,
             #[cfg(target_os="android")]
-            repaint_timer:android_repaint_timer(cc.egui_ctx.clone()),
+            repaint_timer:std::sync::mpsc::sync_channel::<Instant>(1).0,
             #[cfg(target_os="android")]
             composer_open:false,
             #[cfg(target_os="android")]
@@ -1578,24 +1579,11 @@ fn android_repaint_timer(ctx:egui::Context)->std::sync::mpsc::SyncSender<Instant
     });
     tx
 }
-#[cfg(target_os = "android")]
+#[cfg(target_os="android")]
 #[no_mangle]
-fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    std::panic::set_hook(Box::new(|info| android_log(&format!("Rust panic: {info}"))));
-    android_log("android_main entered");
-    let Some(base) = app.internal_data_path() else {
-        android_log("Missing internal data directory"); return;
-    };
-    let options = eframe::NativeOptions { android_app: Some(app.clone()), ..Default::default() };
-    let result = eframe::run_native("Easy", options, Box::new(move |cc| {
-        let mut easy = Easy::new(cc, base);
-        easy.android_app = Some(app);
-        android_log("Easy UI initialized");
-        Ok(Box::new(easy))
-    }));
-    if let Err(e) = result { android_log(&format!("eframe startup error: {e}")); }
-}
-
+fn android_main(_app:winit::platform::android::activity::AndroidApp) {}
+#[cfg(target_os="android")]
+mod android_native;
 #[cfg(target_os = "android")]
 fn android_log(message: &str) {
     #[link(name = "log")]

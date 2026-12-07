@@ -11,6 +11,11 @@ app = root.find("application")
 assert app is not None
 app.set(a("hasCode"), "true")
 app.set(a("extractNativeLibs"), "true")
+for activity in app.findall("activity"):
+    if activity.get(a("name")) in ("org.easy.lan.EasyActivity", ".EasyActivity"):
+        activity.set(a("theme"), "@android:style/Theme.Material.Light.NoActionBar")
+        activity.set(a("windowSoftInputMode"), "adjustResize|stateAlwaysHidden")
+        activity.set(a("hardwareAccelerated"), "true")
 for permission in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "POST_NOTIFICATIONS", "WAKE_LOCK", "RECORD_AUDIO"]:
     name = "android.permission." + permission
     if not any(x.get(a("name")) == name for x in root.findall("uses-permission")):

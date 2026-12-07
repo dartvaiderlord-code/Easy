@@ -79,3 +79,6 @@ CI: emulator smoke test now injects a synthetic LAN text peer, opens its chat, c
 - Android: единственная нативная панель с кнопками вложения, записи и отправки, видимая сразу в личном чате. Rust только резервирует место. Клавиатура открывается при касании поля; после отправки редактор остаётся. Поведение OEM требует проверки.
 - GIF определяются как фото, показываются в чате и галерее; анимация с ограничением до 90 кадров, 30 секунд и 3 МиБ уменьшенных кадров на GIF, иначе первый кадр. Декодирование асинхронно, перерисовка только видимых анимаций, исходники не меняются. Тест GIF добавлен.
 - Светлее графитовый фон, фото и видео без цветного пузыря, компактный текст 17 pt, время в той же строке для коротких сообщений. Системные отступы сохранены, протокол не менялся.
+
+## Android 0.11
+The Android front end is now a standard Java Activity with native ListView, selectable TextView and EditText, using the existing Rust networking, persistence and transfer engine via a small JNI command/state bridge. Windows retains its Rust/egui UI. Animated media uses Android ImageDecoder on API 28+; older versions use still previews. The native gallery shows up to 500 recent attachments. Group UI remains hidden as in previous versions.

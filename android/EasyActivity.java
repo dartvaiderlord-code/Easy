@@ -1,6 +1,12 @@
 package org.easy.lan;
 
-import android.app.NativeActivity;
+import android.app.Activity;
+import android.os.Bundle;
+import android.view.*;
+import android.widget.*;
+import android.graphics.Color;
+import android.graphics.drawable.*;
+import android.content.res.ColorStateList;
 import android.content.Intent;
 import android.content.ClipData;
 import android.database.Cursor;
@@ -12,8 +18,10 @@ import java.io.*;
 import java.util.ArrayList;
 import java.util.UUID;
 
-// Minimal platform adapter. All chat, networking and UI live in Rust.
-public final class EasyActivity extends NativeActivity {
+// Native Android UI; Rust owns transport, history and file transfer.
+public final class EasyActivity extends Activity {
+    static { System.loadLibrary("easy"); }
+    private native void nativeRun(String path);
     private static final int PICK = 6001, EXPORT = 6002;
     private static final long MAX = 64L * 1024 * 1024 * 1024;
     private String token, source;
@@ -23,284 +31,310 @@ public final class EasyActivity extends NativeActivity {
     private String recordToken;
     private File recordFile;
     static volatile boolean visible;
-    @Override protected void onStart() { super.onStart(); visible = true; getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE); applySystemTheme(); }
-    @Override protected void onStop() { visible = false; closeComposer(); super.onStop(); }
-    @Override protected void onDestroy() {
-        closeComposer();
-        if (recorder != null || recordToken != null) finishVoice(false);
-        stopService(new Intent(this, EasyService.class)); super.onDestroy();
-    }
-    // NativeActivity owns the native input queue. A PopupWindow has its own Java input channel.
-    private android.widget.PopupWindow composerPopup;
-    private android.widget.EditText composer;
-    private String composerKey="", composerSnapshot="";
-    private boolean composerSend=false,composerDark=true,composerPick=false,composerVoice=false;
-    private volatile boolean composerOpen=false;
+    private volatile boolean destroyed=false;
+    private final java.util.concurrent.ConcurrentLinkedQueue<JSONObject> commands=new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.ExecutorService thumbnails=java.util.concurrent.Executors.newFixedThreadPool(2);
+    private final android.util.LruCache<String,android.graphics.Bitmap> imageCache=new android.util.LruCache<String,android.graphics.Bitmap>(12*1024*1024){
+        @Override protected int sizeOf(String k,android.graphics.Bitmap b){return b.getByteCount();}
+    };
+    private JSONObject state=new JSONObject();
+    private LinearLayout root,header,attachmentStrip;
+    private HorizontalScrollView attachmentScroll;
+    private EditText composer;
+    private TextView attachmentCount,title,subtitle;
+    private ListView list;
+    private Rows rows;
+    private String screen="",composerKey="",lastStatus="",lastSpeed="",lastOffer="";
+    private boolean composerDark=true,localSettings=false;
     private final ArrayList<String> stagedImages=new ArrayList<>();
-    private final ArrayList<String> submittedImages=new ArrayList<>();
-    private int importing=0;
-    private android.widget.TextView attachmentCount;
-    private android.widget.LinearLayout attachmentStrip;
-    private android.widget.HorizontalScrollView attachmentScroll;
     private final java.util.HashMap<String,android.graphics.Bitmap> stagedThumbs=new java.util.HashMap<>();
     private final java.util.HashSet<String> loadingThumbs=new java.util.HashSet<>();
+    private int importing=0;
     private long editorGeneration=0;
-    private volatile int safeTop=0,safeBottom=0,surfaceHeight=0,composerHeight=0,surfaceWidth=0,composerY=-1,displayWidth=0,displayHeight=0,surfaceY=0;
-    private volatile boolean imeVisible=false;
-    private int lastLoggedIme=-1;
-
-    private void applySystemTheme(){
-        android.view.Window w=getWindow();
-        int bg=composerDark?0xff2e2e31:0xfff7f7f5;
-        w.setStatusBarColor(bg);w.setNavigationBarColor(bg);
-        android.view.View decor=w.getDecorView();
-        int mask=android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        if(android.os.Build.VERSION.SDK_INT>=26)mask|=android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        int flags=decor.getSystemUiVisibility();
-        decor.setSystemUiVisibility(composerDark?flags&~mask:flags|mask);
-        if(android.os.Build.VERSION.SDK_INT>=30){
-            int appearance=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            android.view.WindowInsetsController ctl=w.getInsetsController();
-            if(ctl!=null)ctl.setSystemBarsAppearance(composerDark?0:appearance,appearance);
-            if(composerPopup!=null){
-                android.view.WindowInsetsController popupCtl=composerPopup.getContentView().getWindowInsetsController();
-                if(popupCtl!=null)popupCtl.setSystemBarsAppearance(composerDark?0:appearance,appearance);
-            }
-        }
+    private final java.util.HashMap<String,String> drafts=new java.util.HashMap<>();
+    private String search="";
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        getWindow().getDecorView().setSystemUiVisibility(0);
+        buildScreen();
+        new Thread(()->nativeRun(getFilesDir().getAbsolutePath()),"Easy-Rust-engine").start();
     }
-    private synchronized void snapshot(String key,String text){composerKey=key;composerSnapshot=text;}
-    private void closeComposer(){if(composerPopup!=null)composerPopup.dismiss();}
-    private android.view.View nativeSurface(){
-        android.view.ViewGroup content=findViewById(android.R.id.content);
-        return content.getChildCount()>0?content.getChildAt(0):content;
+    @Override protected void onStart(){super.onStart();visible=true;applySystemTheme();}
+    @Override protected void onStop(){visible=false;super.onStop();}
+    @Override protected void onDestroy(){
+        destroyed=true;visible=false;discardStaged();thumbnails.shutdownNow();
+        if(recorder!=null||recordToken!=null)finishVoice(false);
+        stopService(new Intent(this,EasyService.class));super.onDestroy();
     }
-    private void updateSafeArea(){
-        android.view.View surface=nativeSurface();
-        int[] loc=new int[2];surface.getLocationOnScreen(loc);
-        android.graphics.Rect visible=new android.graphics.Rect();surface.getWindowVisibleDisplayFrame(visible);
-        surfaceHeight=surface.getHeight();surfaceWidth=surface.getWidth();surfaceY=loc[1];
-        int top=Math.max(0,visible.top-loc[1]);
-        int bottom=Math.max(0,loc[1]+surfaceHeight-visible.bottom);
-        android.view.View decor=getWindow().getDecorView();
-        android.view.WindowInsets insets=decor.getRootWindowInsets();
-        if(insets!=null){
-            int[] d=new int[2];decor.getLocationOnScreen(d);
-            int t=insets.getStableInsetTop(),bt=insets.getStableInsetBottom();
-            if(android.os.Build.VERSION.SDK_INT>=30){
-                android.graphics.Insets bars=insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout());
-                t=Math.max(t,bars.top);bt=Math.max(bt,bars.bottom);
-            }
-            top=Math.max(top,Math.max(0,d[1]+t-loc[1]));
-            bottom=Math.max(bottom,Math.max(0,loc[1]+surfaceHeight-(d[1]+decor.getHeight()-bt)));
-        }
-        // NativeActivity can report a fullscreen visible rectangle on OEM builds.
-        // Fall back to the physical system bar dimensions when the surface reaches
-        // the display edges, not when it has already been inset by Android.
-        android.util.DisplayMetrics dm=new android.util.DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getRealMetrics(dm);displayWidth=dm.widthPixels;displayHeight=dm.heightPixels;
-        if(loc[1]<=2)top=Math.max(top,barSize("status_bar_height",24));
-        if(loc[1]+surfaceHeight>=dm.heightPixels-2)bottom=Math.max(bottom,barSize("navigation_bar_height",24));
-        // The native surface can stay fullscreen while the separate popup moves above the IME.
-        composerHeight=(int)(52*getResources().getDisplayMetrics().density);
-        int rowTop=-1;
-        boolean keyboard=false;
-        if(android.os.Build.VERSION.SDK_INT>=30&&insets!=null)keyboard=insets.isVisible(android.view.WindowInsets.Type.ime());
-        if(composerPopup!=null&&composerPopup.isShowing()){
-            android.view.View row=composerPopup.getContentView();
-            if(row.isShown()&&row.getHeight()>0){
-                int[] p=new int[2];row.getLocationOnScreen(p);
-                android.graphics.Rect popupVisible=new android.graphics.Rect();
-                row.getWindowVisibleDisplayFrame(popupVisible);
-                composerHeight=row.getHeight();
-                rowTop=p[1];
-                if(android.os.Build.VERSION.SDK_INT>=30){android.view.WindowInsets pi=row.getRootWindowInsets();if(pi!=null)keyboard|=pi.isVisible(android.view.WindowInsets.Type.ime());}
-                keyboard|=(dm.heightPixels-p[1]-composerHeight)>barSize("navigation_bar_height",24)+80*getResources().getDisplayMetrics().density;
-                int edge=p[1]+composerHeight;
-                if(popupVisible.bottom>0)edge=Math.min(edge,popupVisible.bottom);
-                bottom=Math.max(bottom,Math.max(0,loc[1]+surfaceHeight-edge));
-            }
-        }
-        safeTop=Math.max(top,barSize("status_bar_height",24));
-        safeBottom=Math.max(bottom,barSize("navigation_bar_height",24));
-        composerY=rowTop;imeVisible=keyboard;
-        int k=keyboard?1:0;
-        if(lastLoggedIme!=k){lastLoggedIme=k;android.util.Log.i("EasyComposer","IME="+k+" composerY="+rowTop+" surface="+surfaceHeight+" bottom="+safeBottom+" display="+displayWidth+","+displayHeight);}
+    @Override public void onBackPressed(){
+        if(localSettings){localSettings=false;buildScreen();}
+        else if(state.optBoolean("gallery")){action("gallery","value",false);}
+        else if(!composerKey.isEmpty()){rememberDraft();closeComposer();action("back");}
+        else super.onBackPressed();
     }
-    private int barSize(String name,int fallbackDp){
-        int id=getResources().getIdentifier(name,"dimen","android");
-        return id!=0?getResources().getDimensionPixelSize(id):(int)(fallbackDp*getResources().getDisplayMetrics().density);
+    private void action(String op,Object... args){
+        try{JSONObject a=new JSONObject();a.put("op",op);for(int i=0;i+1<args.length;i+=2)a.put((String)args[i],args[i+1]);commands.add(a);}
+        catch(Exception e){android.util.Log.w("Easy","Command",e);}
     }
-    @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);applySystemTheme();updateSafeArea();}
-    public void easyComposer(String key,String initial,String geometry,String dark){
+    public String easyNativeCommands(){
+        try{
+            JSONArray a=new JSONArray();JSONObject item;while((item=commands.poll())!=null)a.put(item);
+            return new JSONObject().put("active",visible).put("stop",destroyed).put("actions",a).toString();
+        }catch(Exception e){return "{}";}
+    }
+    public void easyNativeState(String json){
         runOnUiThread(()->{
-            updateSafeArea();
-            boolean nextDark="1".equals(dark);
-            if(nextDark!=composerDark&&composerPopup!=null)closeComposer();
-            composerDark=nextDark;
-            applySystemTheme();
-            if(!key.isEmpty()&&!geometry.isEmpty())android.util.Log.i("EasyComposer","layout="+geometry+" safe="+safeTop+","+safeBottom+" height="+surfaceHeight);
-            if(key.isEmpty()||!visible){closeComposer();return;}
-            synchronized(this){if(!key.equals(composerKey)){closeComposer();discardStaged();editorGeneration++;composerKey=key;composerSnapshot=initial;composerSend=false;composerPick=false;composerVoice=false;}}
-            if(composerPopup==null)showComposer(key,composerSnapshot,false);
-        });
-    }
-    public void easyCopyText(String text){
-        runOnUiThread(()->{
-            android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-            if(cm!=null)cm.setPrimaryClip(android.content.ClipData.newPlainText("Easy",text));
-        });
-    }
-    public void easyComposerFocus(String key,String initial){runOnUiThread(()->{
-        if(composerPopup==null)showComposer(key,initial,true);else focusComposer();
-    });}
-    private void focusComposer(){
-        if(composerPopup==null||composer==null)return;
-        final android.widget.PopupWindow popup=composerPopup;
-        final android.widget.EditText edit=composer;
-        if(popup.isFocusable()&&edit.hasFocus())return;
-        popup.setFocusable(true);
-        popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
-        popup.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        popup.update();
-        edit.setFocusableInTouchMode(true);edit.requestFocus();
-        edit.postDelayed(()->{if(!popup.isShowing())return;edit.requestFocus();android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);imm.showSoftInput(edit,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);android.util.Log.i("EasyComposer","Native editor focused="+edit.hasFocus());},150);
-    }
-    private void showComposer(String key,String initial,boolean focus){
-            if(composerPopup!=null&&composerPopup.isShowing())return;
-            android.view.View anchor=nativeSurface();
-            if(anchor.getWindowToken()==null)return;
-            synchronized(this){if(!key.equals(composerKey)){discardStaged();editorGeneration++;}snapshot(key,initial);}
-            final float density=getResources().getDisplayMetrics().density;
-            int pad=(int)(6*density),height=(int)(52*density);
-            android.widget.LinearLayout root=new android.widget.LinearLayout(this);
-            root.setOrientation(android.widget.LinearLayout.VERTICAL);
-            root.setBackgroundColor(composerDark?0xff2e2e31:0xfff7f7f5);
-            attachmentScroll=new android.widget.HorizontalScrollView(this);
-            attachmentScroll.setHorizontalScrollBarEnabled(false);
-            attachmentStrip=new android.widget.LinearLayout(this);
-            attachmentStrip.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-            attachmentStrip.setPadding(pad,pad,0,0);
-            attachmentScroll.addView(attachmentStrip,new android.widget.FrameLayout.LayoutParams(-2,-1));
-            root.addView(attachmentScroll,new android.widget.LinearLayout.LayoutParams(-1,(int)(94*density)));
-            android.widget.LinearLayout row=new android.widget.LinearLayout(this);
-            root.addView(row,new android.widget.LinearLayout.LayoutParams(-1,height));
-            row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            row.setPadding(pad,pad/2,pad,pad/2);
-            row.setBackgroundColor(composerDark?0xff2e2e31:0xfff7f7f5);
-            composer=new ImageEditText();
-            android.widget.TextView plus=new android.widget.TextView(this);
-            plus.setText("+");plus.setTextSize(28);plus.setGravity(android.view.Gravity.CENTER);
-            plus.setTextColor(composerDark?0xffedf0f4:0xff222831);plus.setContentDescription("Прикрепить файл");
-            row.addView(plus,new android.widget.LinearLayout.LayoutParams(height-pad,height-pad));
-            plus.setOnClickListener(v->{synchronized(this){composerPick=true;}closeComposer();});
-            composer.setSingleLine(true);composer.setTextSize(16);
-            composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-            composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND|android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-            composer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});
-            composer.setHint("Сообщение");composer.setText(initial);composer.setSelection(composer.length());
-            composer.setFocusable(false);composer.setFocusableInTouchMode(false);
-            composer.setOnTouchListener((v,event)->{
-                if(event.getActionMasked()==android.view.MotionEvent.ACTION_DOWN&&!composer.hasFocus()){
-                    focusComposer();
-                    composer.setSelection(Math.max(0,Math.min(composer.length(),composer.getOffsetForPosition(event.getX(),event.getY()))));
-                }
-                return false;
-            });
-            composer.setOnClickListener(v->focusComposer());
-            composer.setLongClickable(true);
-            composer.setOnLongClickListener(v->{
-                if(composer==null||composer.hasFocus())return false;
-                focusComposer();
-                android.widget.EditText edit=(android.widget.EditText)v;
-                edit.postDelayed(()->{if(edit.hasFocus())edit.performLongClick();},250);
-                return true;
-            });
-            composer.setPadding((int)(14*density),0,(int)(14*density),0);
-            composer.setTextColor(composerDark?0xffedf0f4:0xff222831);
-            composer.setHintTextColor(composerDark?0xffe0e5df:0xff796e60);
-            composer.setHighlightColor(composerDark?0xff477d4d:0xffb9dc8b);
-            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
-            bg.setColor(composerDark?0xff535952:0xffeee8dc);bg.setCornerRadius(24*density);composer.setBackground(bg);
-            android.widget.LinearLayout inputBox=new android.widget.LinearLayout(this);
-            inputBox.setOrientation(android.widget.LinearLayout.VERTICAL);
-            attachmentCount=new android.widget.TextView(this);
-            attachmentCount.setTextSize(11);attachmentCount.setTextColor(composerDark?0xffa2d389:0xff376926);
-            attachmentCount.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-            inputBox.addView(attachmentCount,new android.widget.LinearLayout.LayoutParams(-1,-2));
-            inputBox.addView(composer,new android.widget.LinearLayout.LayoutParams(-1,0,1));
-            row.addView(inputBox,new android.widget.LinearLayout.LayoutParams(0,height-pad,1));
-            android.view.View mic=new android.view.View(this){
-                final android.graphics.Paint p=new android.graphics.Paint(3);
-                @Override protected void onDraw(android.graphics.Canvas canvas){
-                    float x=getWidth()/2f,y=getHeight()/2f;
-                    p.setColor(composerDark?0xffeeeeee:0xff333333);p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(1.7f*density);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-                    canvas.drawRoundRect(x-4*density,y-11*density,x+4*density,y+3*density,4*density,4*density,p);
-                    canvas.drawArc(x-8*density,y-8*density,x+8*density,y+9*density,0,180,false,p);
-                    canvas.drawLine(x,y+9*density,x,y+13*density,p);canvas.drawLine(x-4*density,y+13*density,x+4*density,y+13*density,p);
-                }
-            };
-            mic.setContentDescription("Голосовое сообщение");row.addView(mic,new android.widget.LinearLayout.LayoutParams(height-pad,height-pad));
-            mic.setOnClickListener(v->{synchronized(this){composerVoice=true;}closeComposer();});
-            android.view.View send=new android.view.View(this){
-                android.graphics.Paint paint=new android.graphics.Paint(3);
-                @Override protected void onDraw(android.graphics.Canvas canvas){
-                    float x=getWidth()/2f,y=getHeight()/2f;
-                    paint.setColor(composerDark?0xff3b7041:0xffc2e581);canvas.drawCircle(x,y,Math.min(x,y)-2*density,paint);
-                    paint.setColor(composerDark?0xffeff9ee:0xff243618);
-                    android.graphics.Path p=new android.graphics.Path();
-                    p.moveTo(x-9*density,y-8*density);p.lineTo(x+12*density,y);p.lineTo(x-9*density,y+8*density);p.lineTo(x-5*density,y);p.close();canvas.drawPath(p,paint);
-                }
-            };
-            send.setContentDescription("Отправить");row.addView(send,new android.widget.LinearLayout.LayoutParams(height-pad,height-pad));
-            final android.widget.EditText edit=composer;
-            Runnable submit=()->{
-                synchronized(this){
-                    if(importing>0){android.widget.Toast.makeText(this,"Изображение загружается",android.widget.Toast.LENGTH_SHORT).show();return;}
-                    composerSnapshot=edit.getText().toString();
-                    if(composerSnapshot.trim().isEmpty()&&stagedImages.isEmpty())return;
-                    submittedImages.addAll(stagedImages);stagedImages.clear();stagedThumbs.clear();composerSend=true;
-                }
-                updateAttachmentCount();
-            };
-            send.setOnClickListener(v->submit.run());
-            edit.setOnEditorActionListener((v,action,event)->{if(action==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submit.run();return true;}return false;});
-            edit.addTextChangedListener(new android.text.TextWatcher(){
-                public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-                public void onTextChanged(CharSequence s,int start,int before,int count){snapshot(key,s.toString());}
-                public void afterTextChanged(android.text.Editable e){}
-            });
-            android.widget.PopupWindow popup=new android.widget.PopupWindow(root,-1,height,false);composerPopup=popup;
-            popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
-            popup.setOutsideTouchable(false);popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NOT_NEEDED);
-            popup.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-            if(android.os.Build.VERSION.SDK_INT>=29)popup.setTouchModal(false);
-            root.getViewTreeObserver().addOnGlobalLayoutListener(()->updateSafeArea());
-            popup.setOnDismissListener(()->{snapshot(key,edit.getText().toString());composerOpen=false;composerPopup=null;composer=null;attachmentCount=null;attachmentStrip=null;attachmentScroll=null;updateSafeArea();});
+            if(destroyed)return;
             try{
-                popup.showAtLocation(anchor,android.view.Gravity.BOTTOM|android.view.Gravity.CENTER_HORIZONTAL,0,0);
-                composerOpen=true;
-                updateAttachmentCount();
-                row.post(()->{applySystemTheme();updateSafeArea();int[] bounds=new int[2];row.getLocationOnScreen(bounds);android.util.Log.i("EasyComposer","Composer bounds="+bounds[0]+","+bounds[1]+","+row.getWidth()+","+row.getHeight());});
-                android.util.Log.i("EasyComposer","Native editor opened");
-                if(focus)focusComposer();
-            }catch(Exception e){android.util.Log.e("EasyComposer","Open input failed",e);closeComposer();composerPopup=null;composerOpen=false;}
-    }
-    public synchronized String easyComposerRead(){
-        runOnUiThread(()->updateSafeArea());
-        try{JSONObject obj=new JSONObject();obj.put("key",composerKey);obj.put("text",composerSnapshot);obj.put("send",composerSend);obj.put("open",composerOpen);obj.put("pick",composerPick);obj.put("voice",composerVoice);composerVoice=false;obj.put("attachments",new JSONArray(submittedImages));obj.put("staged",stagedImages.size()+importing);submittedImages.clear();composerPick=false;obj.put("top",safeTop);obj.put("bottom",safeBottom);obj.put("height",surfaceHeight);obj.put("composerHeight",composerHeight);obj.put("surfaceWidth",surfaceWidth);obj.put("displayWidth",displayWidth);obj.put("displayHeight",displayHeight);obj.put("surfaceY",surfaceY);obj.put("composerY",composerY);obj.put("ime",imeVisible);composerSend=false;return obj.toString();}catch(Exception e){return "{}";}
-    }
-    public void easyComposerSubmit(String key){
-        runOnUiThread(()->{
-            synchronized(this){
-                if(!key.equals(composerKey)||importing>0)return;
-                if(composer!=null)composerSnapshot=composer.getText().toString();
-                if(composerSnapshot.trim().isEmpty()&&stagedImages.isEmpty())return;
-                submittedImages.addAll(stagedImages);stagedImages.clear();stagedThumbs.clear();composerSend=true;
-            }
-            closeComposer();
+                JSONObject next=new JSONObject(json);
+                String selected=next.optString("selected","");if("null".equals(selected))selected="";
+                boolean dark=next.optBoolean("dark",true);
+                boolean changed=!composerKey.equals(selected)||dark!=composerDark;
+                if(!composerKey.equals(selected)){
+                    rememberDraft();discardStaged();editorGeneration++;composerKey=selected;search="";
+                }
+                composerDark=dark;state=next;
+                String target=localSettings?"settings":next.optBoolean("gallery")?"gallery":selected.isEmpty()?"home":"chat";
+                if(changed||!screen.equals(target))buildScreen();
+                else refreshRows();
+                if(title!=null&&"chat".equals(screen)){title.setText(next.optString("name"));subtitle.setText(next.optBoolean("online")?"●  В сети":"●  Не в сети");subtitle.setTextColor(next.optBoolean("online")?accent():muted());}
+                String status=next.optString("status");
+                if(!status.equals(lastStatus)){lastStatus=status;if(!status.isEmpty()&&!status.startsWith("Выбор файлов")&&!status.startsWith("Сохранение файла"))toast(status);}
+                String speed=next.optString("speed");if(!speed.equals(lastSpeed)){lastSpeed=speed;if(!speed.isEmpty())toast(speed);}
+                JSONObject offer=next.optJSONObject("offer");
+                if(offer!=null&&!offer.toString().equals(lastOffer)){
+                    lastOffer=offer.toString();dialog().setTitle("Входящий файл").setMessage(offer.optString("peer")+" · "+offer.optString("name"))
+                        .setPositiveButton("Принять",(d,w)->action("offer","value",true)).setNegativeButton("Отклонить",(d,w)->action("offer","value",false)).setOnCancelListener(d->action("offer","value",false)).show();
+                }else if(offer==null)lastOffer="";
+            }catch(Exception e){android.util.Log.e("Easy","Native state",e);}
         });
     }
+    private int bg(){return composerDark?0xff272a28:0xfff8f7f3;}
+    private int surface(){return composerDark?0xff3d453e:0xffeee9dd;}
+    private int fg(){return composerDark?0xfff2f5ef:0xff242e23;}
+    private int muted(){return composerDark?0xffbdc8bc:0xff716b60;}
+    private int accent(){return composerDark?0xffb4df9b:0xff3c7137;}
+    private int outgoing(){return composerDark?0xff345a3b:0xffd5ecae;}
+    private int outgoingInk(){return composerDark?0xffeff9ee:0xff243618;}
+    private GradientDrawable rounded(int color,float radius){GradientDrawable b=new GradientDrawable();b.setColor(color);b.setCornerRadius(dp(radius));return b;}
+    private void applySystemTheme(){
+        Window w=getWindow();w.setStatusBarColor(bg());w.setNavigationBarColor(bg());
+        int flags=composerDark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if(!composerDark&&android.os.Build.VERSION.SDK_INT>=26)flags|=View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        w.getDecorView().setSystemUiVisibility(flags);
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            WindowInsetsController c=w.getInsetsController();int mask=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            if(c!=null)c.setSystemBarsAppearance(composerDark?0:mask,mask);
+        }
+    }
+    private void toast(String text){Toast.makeText(this,text,Toast.LENGTH_SHORT).show();}
+    private android.app.AlertDialog.Builder dialog(){return new android.app.AlertDialog.Builder(this,composerDark?android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert);}
+    private LinearLayout column(){LinearLayout x=new LinearLayout(this);x.setOrientation(LinearLayout.VERTICAL);return x;}
+    private LinearLayout horizontal(){LinearLayout x=new LinearLayout(this);x.setOrientation(LinearLayout.HORIZONTAL);x.setGravity(Gravity.CENTER_VERTICAL);return x;}
+    private TextView label(String t,float size,int color){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(color);v.setIncludeFontPadding(false);return v;}
+    private TextView heading(String t){TextView v=label(t,19,fg());v.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);return v;}
+    private View icon(String kind,String desc,Runnable run){
+        View v=new Glyph(kind);v.setContentDescription(desc);v.setFocusable(true);v.setOnClickListener(x->run.run());return v;
+    }
+    private void addIcon(LinearLayout row,String kind,String desc,Runnable run){row.addView(icon(kind,desc,run),new LinearLayout.LayoutParams(dp(46),dp(46)));}
+    private final class Glyph extends View{
+        final String kind;final android.graphics.Paint p=new android.graphics.Paint(3);
+        Glyph(String k){super(EasyActivity.this);kind=k;setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(composerDark?0x33ffffff:0x22000000),null,rounded(0xffffffff,24)));}
+        @Override protected void onDraw(android.graphics.Canvas c){
+            super.onDraw(c);c.save();c.translate(getWidth()/2f,getHeight()/2f);c.scale(dp(1),dp(1));
+            p.setColor(fg());p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(1.9f);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+            switch(kind){
+                case "back":c.drawLine(4,-9,-5,0,p);c.drawLine(-5,0,4,9,p);break;
+                case "search":c.drawCircle(-2,-2,7,p);c.drawLine(3,3,10,10,p);break;
+                case "folder":{android.graphics.Path a=new android.graphics.Path();a.moveTo(-11,8);a.lineTo(-11,-8);a.lineTo(-3,-8);a.lineTo(0,-5);a.lineTo(11,-5);a.lineTo(11,8);a.close();c.drawPath(a,p);break;}
+                case "settings":c.drawCircle(0,0,8,p);c.drawCircle(0,0,3,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;c.drawLine((float)Math.cos(a)*8,(float)Math.sin(a)*8,(float)Math.cos(a)*11,(float)Math.sin(a)*11,p);}break;
+                case "more":p.setStyle(android.graphics.Paint.Style.FILL);for(int y=-7;y<=7;y+=7)c.drawCircle(0,y,1.8f,p);break;
+                case "plus":c.drawLine(-8,0,8,0,p);c.drawLine(0,-8,0,8,p);break;
+                case "mic":c.drawRoundRect(-4,-11,4,3,4,4,p);c.drawArc(-8,-8,8,9,0,180,false,p);c.drawLine(0,9,0,13,p);c.drawLine(-4,13,4,13,p);break;
+                case "send":p.setStyle(android.graphics.Paint.Style.FILL);p.setColor(composerDark?0xff427b48:0xffc2e581);c.drawCircle(0,0,21,p);p.setColor(outgoingInk());android.graphics.Path a=new android.graphics.Path();a.moveTo(-9,-8);a.lineTo(12,0);a.lineTo(-9,8);a.lineTo(-5,0);a.close();c.drawPath(a,p);break;
+            }c.restore();
+        }
+    }
+    private void rememberDraft(){if(composer!=null&&!composerKey.isEmpty())drafts.put(composerKey,composer.getText().toString());}
+    private void closeComposer(){
+        View focus=getCurrentFocus();if(focus!=null){android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);imm.hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}
+    }
+    public void easyCopyText(String text){runOnUiThread(()->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("Easy",text));});}
+    private void buildScreen(){
+        applySystemTheme();rememberDraft();
+        composer=null;attachmentStrip=null;attachmentScroll=null;attachmentCount=null;title=null;subtitle=null;list=null;rows=null;
+        screen=localSettings?"settings":state.optBoolean("gallery")?"gallery":composerKey.isEmpty()?"home":"chat";
+        root=column();root.setBackgroundColor(bg());root.setFocusableInTouchMode(true);
+        setContentView(root);root.requestFocus();
+        header=horizontal();header.setPadding(dp(6),dp(4),dp(6),dp(4));root.addView(header,new LinearLayout.LayoutParams(-1,dp(60)));
+        if("settings".equals(screen)){addIcon(header,"back","Назад",()->{localSettings=false;buildScreen();});header.addView(heading("Настройки"),new LinearLayout.LayoutParams(0,-2,1));buildSettings();return;}
+        if("gallery".equals(screen)){addIcon(header,"back","Назад",()->action("gallery","value",false));header.addView(heading("Файлы"),new LinearLayout.LayoutParams(0,-2,1));}
+        else if("home".equals(screen)){
+            TextView mark=heading("E");mark.setGravity(Gravity.CENTER);mark.setTextColor(accent());mark.setBackground(rounded(outgoing(),13));header.addView(mark,new LinearLayout.LayoutParams(dp(38),dp(38)));
+            title=heading("Easy");title.setTextColor(accent());title.setPadding(dp(9),0,0,0);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+            addIcon(header,"search","Поиск",()->searchDialog());addIcon(header,"folder","Файлы",()->action("gallery","value",true));addIcon(header,"settings","Настройки",()->{localSettings=true;buildScreen();});
+        }else{
+            addIcon(header,"back","Назад",()->{rememberDraft();closeComposer();action("back");});
+            TextView avatar=label("◉",23,outgoingInk());avatar.setGravity(Gravity.CENTER);avatar.setBackground(rounded(outgoing(),24));header.addView(avatar,new LinearLayout.LayoutParams(dp(40),dp(40)));
+            LinearLayout info=column();info.setPadding(dp(10),0,0,0);title=heading(state.optString("name"));title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);subtitle=label(state.optBoolean("online")?"●  В сети":"●  Не в сети",12,state.optBoolean("online")?accent():muted());info.addView(title);info.addView(subtitle);header.addView(info,new LinearLayout.LayoutParams(0,-2,1));addIcon(header,"more","Меню чата",()->chatMenu());
+        }
+        list=new ListView(this);list.setDivider(null);list.setDividerHeight(0);list.setCacheColorHint(Color.TRANSPARENT);list.setClipToPadding(false);list.setPadding(dp(9),dp(3),dp(9),dp(4));list.setVerticalScrollBarEnabled(false);list.setItemsCanFocus(true);list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        list.setStackFromBottom("chat".equals(screen));list.setTranscriptMode("chat".equals(screen)?ListView.TRANSCRIPT_MODE_NORMAL:ListView.TRANSCRIPT_MODE_DISABLED);
+        rows=new Rows();list.setAdapter(rows);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        if("chat".equals(screen)){buildComposer();list.addOnLayoutChangeListener((v,a,b,c,d,oa,ob,oc,od)->{if(d<od&&rows!=null&&rows.getCount()>0&&list.getLastVisiblePosition()>=rows.getCount()-2)list.post(()->{if(list!=null&&rows!=null)list.setSelection(rows.getCount()-1);});});}
+        refreshRows();
+    }
+    private void searchDialog(){
+        EditText e=new EditText(this);e.setSingleLine(true);e.setText(search);
+        dialog().setTitle("Поиск").setView(e).setPositiveButton("Найти",(d,w)->{search=e.getText().toString().toLowerCase(java.util.Locale.ROOT);refreshRows();}).setNeutralButton("Сбросить",(d,w)->{search="";refreshRows();}).setNegativeButton("Отмена",null).show();
+    }
+    private void chatMenu(){
+        String[] options={"Поиск по чату","Файлы","Тест скорости","Удалить чат","Настройки"};
+        dialog().setItems(options,(d,w)->{switch(w){case 0:searchDialog();break;case 1:rememberDraft();action("gallery","value",true);break;case 2:action("speed","peer",composerKey);break;case 3:confirm("Удалить локальную историю чата?",()->action("delete_chat","peer",composerKey));break;case 4:localSettings=true;buildScreen();break;}}).show();
+    }
+    private void confirm(String text,Runnable run){dialog().setMessage(text).setPositiveButton("Удалить",(d,w)->run.run()).setNegativeButton("Отмена",null).show();}
+    private void buildSettings(){
+        ScrollView scroll=new ScrollView(this);LinearLayout content=column();content.setPadding(dp(16),dp(8),dp(16),dp(16));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        content.addView(heading("Оформление"));LinearLayout themes=horizontal();
+        Button light=new Button(this);light.setText("Светлая");light.setEnabled(composerDark);light.setOnClickListener(v->action("theme","value",false));
+        Button dark=new Button(this);dark.setText("Тёмная");dark.setEnabled(!composerDark);dark.setOnClickListener(v->action("theme","value",true));
+        themes.addView(light,new LinearLayout.LayoutParams(0,-2,1));themes.addView(dark,new LinearLayout.LayoutParams(0,-2,1));content.addView(themes);
+        content.addView(heading("Устройство"));EditText name=new EditText(this);name.setSingleLine(true);name.setTextColor(fg());name.setText(state.optString("device_name"));content.addView(name);
+        Button save=new Button(this);save.setText("Сохранить имя");save.setOnClickListener(v->action("settings","name",name.getText().toString()));content.addView(save);
+        content.addView(heading("Сообщения и файлы"));
+        Switch background=new Switch(this);background.setText("Фоновый приём");background.setTextColor(fg());background.setChecked(state.optBoolean("background"));content.addView(background);background.setOnCheckedChangeListener((v,on)->action("settings","background",on));
+        Switch accept=new Switch(this);accept.setText("Автоматически принимать файлы");accept.setTextColor(fg());accept.setChecked(state.optBoolean("auto_accept"));content.addView(accept);accept.setOnCheckedChangeListener((v,on)->action("settings","auto_accept",on));
+        content.addView(label("Автоприём разрешает отправку файлов другим устройствам в локальной сети.",13,muted()));
+        content.addView(heading("Передача"));Switch unlimited=new Switch(this);unlimited.setText("Без ограничений");unlimited.setTextColor(fg());unlimited.setChecked(state.optBoolean("unlimited"));content.addView(unlimited);
+        EditText limit=new EditText(this);limit.setTextColor(fg());limit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);limit.setText(String.valueOf(state.optInt("limit",100)));limit.setEnabled(!unlimited.isChecked());content.addView(limit);
+        unlimited.setOnCheckedChangeListener((v,on)->{limit.setEnabled(!on);action("settings","unlimited",on);});
+        Button apply=new Button(this);apply.setText("Скорость, Мбит/с — сохранить");apply.setOnClickListener(v->{try{action("settings","limit",Math.max(1,Math.min(10000,Integer.parseInt(limit.getText().toString()))));}catch(Exception e){toast("Введите число от 1 до 10000");}});content.addView(apply);
+        content.addView(label("Easy "+state.optString("version")+" · локальная сеть, трафик не зашифрован",12,muted()));
+    }
+    private void buildComposer(){
+        LinearLayout box=column();box.setBackgroundColor(bg());root.addView(box,new LinearLayout.LayoutParams(-1,-2));
+        attachmentScroll=new HorizontalScrollView(this);attachmentScroll.setHorizontalScrollBarEnabled(false);attachmentStrip=horizontal();attachmentStrip.setPadding(dp(6),dp(6),0,0);attachmentScroll.addView(attachmentStrip,new android.widget.FrameLayout.LayoutParams(-2,-1));box.addView(attachmentScroll,new LinearLayout.LayoutParams(-1,dp(94)));
+        attachmentCount=label("",11,muted());box.addView(attachmentCount);
+        LinearLayout input=horizontal();input.setGravity(Gravity.BOTTOM);input.setPadding(dp(3),dp(3),dp(3),dp(5));box.addView(input,new LinearLayout.LayoutParams(-1,-2));
+        addIcon(input,"plus","Прикрепить файл",()->{rememberDraft();closeComposer();action("pick","peer",composerKey);});
+        composer=new ImageEditText();composer.setTextSize(17);composer.setTextColor(fg());composer.setHintTextColor(muted());composer.setHint("Сообщение");composer.setBackground(rounded(surface(),22));composer.setPadding(dp(13),dp(10),dp(13),dp(10));composer.setMinHeight(dp(44));composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);composer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});composer.setText(drafts.getOrDefault(composerKey,""));composer.setSelection(composer.length());
+        input.addView(composer,new LinearLayout.LayoutParams(0,-2,1));
+        addIcon(input,"mic","Голосовое сообщение",()->{closeComposer();action("voice","peer",composerKey);});
+        addIcon(input,"send","Отправить",()->submit());
+        updateAttachmentCount();
+    }
+    private void submit(){
+        if(composer==null||importing>0)return;
+        String text=composer.getText().toString();
+        if(text.trim().isEmpty()&&stagedImages.isEmpty())return;
+        if(text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>32*1024){toast("Сообщение слишком длинное");return;}
+        action("send","peer",composerKey,"text",text,"paths",new JSONArray(stagedImages));
+        stagedImages.clear();stagedThumbs.clear();composer.setText("");drafts.remove(composerKey);updateAttachmentCount();
+        if(list!=null&&rows!=null)list.setSelection(Math.max(0,rows.getCount()-1));
+    }
+    private void refreshRows(){
+        if(rows==null||list==null)return;
+        JSONArray source=state.optJSONArray("home".equals(screen)?"devices":"gallery".equals(screen)?"files":"messages");
+        ArrayList<JSONObject> data=new ArrayList<>();
+        if("chat".equals(screen)&&state.optBoolean("older")&&search.isEmpty()){try{data.add(new JSONObject().put("older",true));}catch(Exception ignored){}}
+        if(source!=null)for(int i=0;i<source.length();i++){
+            JSONObject row=source.optJSONObject(i);if(row==null)continue;
+            if(!search.isEmpty()&&!row.toString().toLowerCase(java.util.Locale.ROOT).contains(search))continue;
+            data.add(row);
+        }
+        if(data.isEmpty())try{data.add(new JSONObject().put("empty","home".equals(screen)?"Поиск устройств…":"gallery".equals(screen)?"Нет файлов":"Начните диалог"));}catch(Exception ignored){}
+        String fingerprint=data.toString();if(fingerprint.equals(rows.fingerprint))return;
+        int first=list.getFirstVisiblePosition(),top=list.getChildCount()>0?list.getChildAt(0).getTop():0;String anchor=first<rows.items.size()?rowKey(rows.items.get(first)):"";
+        boolean atEnd=rows.items.isEmpty()||list.getLastVisiblePosition()>=rows.items.size()-1;
+        rows.items=data;rows.fingerprint=fingerprint;rows.notifyDataSetChanged();
+        if("chat".equals(screen)&&atEnd)list.setSelection(data.size()-1);
+        else if(!anchor.isEmpty()){for(int i=0;i<data.size();i++)if(rowKey(data.get(i)).equals(anchor)){list.setSelectionFromTop(i,top);break;}}
+    }
+    private String rowKey(JSONObject row){return row.optString("stamp",row.optString("id",row.toString()));}
+    private final class Rows extends BaseAdapter{
+        ArrayList<JSONObject> items=new ArrayList<>();String fingerprint="";
+        @Override public int getCount(){return items.size();}
+        @Override public Object getItem(int i){return items.get(i);}
+        @Override public long getItemId(int i){return rowKey(items.get(i)).hashCode();}
+        @Override public boolean hasStableIds(){return false;}
+        @Override public View getView(int i,View old,android.view.ViewGroup parent){
+            JSONObject data=items.get(i);String tag=screen+":"+data.toString();
+            if(old!=null&&tag.equals(old.getTag()))return old;
+            View v=data.has("empty")?emptyRow(data.optString("empty")):data.optBoolean("older")?olderRow():"home".equals(screen)?deviceRow(data):messageRow(data,"gallery".equals(screen));
+            v.setTag(tag);return v;
+        }
+    }
+    private View emptyRow(String text){TextView v=label(text,15,muted());v.setGravity(Gravity.CENTER);v.setPadding(dp(12),dp(20),dp(12),dp(20));return v;}
+    private View olderRow(){TextView v=label("Загрузить предыдущие сообщения",14,accent());v.setPadding(dp(12),dp(15),dp(12),dp(15));v.setGravity(Gravity.CENTER);v.setOnClickListener(x->action("older"));return v;}
+    private View deviceRow(JSONObject data){
+        LinearLayout outer=column();outer.setPadding(0,dp(4),0,dp(4));LinearLayout row=horizontal();row.setPadding(dp(12),dp(10),dp(12),dp(10));row.setBackground(rounded(surface(),16));outer.addView(row,new LinearLayout.LayoutParams(-1,-2));
+        TextView av=label("◉",24,outgoingInk());av.setGravity(Gravity.CENTER);av.setBackground(rounded(outgoing(),25));row.addView(av,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout text=column();text.setPadding(dp(12),0,0,0);TextView name=heading(data.optString("name"));name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);text.addView(name);text.addView(label(data.optBoolean("online")?"●  В сети":"●  Не в сети",12,data.optBoolean("online")?accent():muted()));
+        String last=data.optString("last");if(!last.isEmpty()){TextView preview=label(last,14,muted());preview.setSingleLine();preview.setEllipsize(android.text.TextUtils.TruncateAt.END);text.addView(preview);}row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
+        row.setContentDescription("Чат "+data.optString("name"));row.setOnClickListener(v->{search="";action("open","peer",data.optString("id"));});row.setOnLongClickListener(v->{confirm("Удалить локальную историю чата?",()->action("delete_chat","peer",data.optString("id")));return true;});
+        return outer;
+    }
+    private void messageAction(String op,JSONObject row){action(op,"peer",row.optString("peer"),"index",row.optInt("index"),"stamp",row.optString("stamp"));}
+    private void messageMenu(JSONObject row,View anchor){
+        PopupMenu p=new PopupMenu(this,anchor);JSONObject content=row.optJSONObject("content");boolean text=content!=null&&"text".equals(content.optString("kind"));
+        if(text)p.getMenu().add("Копировать");
+        else{p.getMenu().add("Сохранить как…");p.getMenu().add("Удалить файл");if(!row.isNull("error"))p.getMenu().add("Повторить");}
+        p.getMenu().add("Удалить сообщение");
+        p.setOnMenuItemClickListener(item->{String title=item.getTitle().toString();switch(title){case "Копировать":easyCopyText(content.optString("text"));break;case "Сохранить как…":messageAction("save_file",row);break;case "Повторить":messageAction("retry",row);break;case "Удалить файл":confirm("Удалить локальный файл и вложение?",()->messageAction("delete_file",row));break;default:confirm("Удалить сообщение на этом устройстве?",()->messageAction("delete",row));}return true;});p.show();
+    }
+    private View messageRow(JSONObject data,boolean gallery){
+        JSONObject content=data.optJSONObject("content");if(content==null)return emptyRow("");
+        boolean mine=data.optBoolean("mine"),photo="photo".equals(content.optString("kind")),video="video".equals(content.optString("kind")),text="text".equals(content.optString("kind"));
+        LinearLayout outer=column();outer.setGravity(gallery?Gravity.LEFT:mine?Gravity.RIGHT:Gravity.LEFT);outer.setPadding(0,dp(3),0,dp(3));
+        int max=Math.max(dp(120),Math.min(dp(420),getResources().getDisplayMetrics().widthPixels*78/100));
+        LinearLayout bubble=column();bubble.setPadding(dp(9),dp(7),dp(9),dp(5));if(!photo&&!video)bubble.setBackground(rounded(mine?outgoing():surface(),15));
+        outer.addView(bubble,new LinearLayout.LayoutParams(-2,-2));
+        int ink=mine?outgoingInk():fg();
+        if(text){
+            TextView message=label(content.optString("text"),17,ink);message.setMaxWidth(max-dp(18));message.setTextIsSelectable(true);message.setHighlightColor(composerDark?0xff679964:0xffb2d49a);message.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);message.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
+                @Override public boolean onCreateActionMode(ActionMode mode,Menu menu){menu.add(0,999,50,"Удалить сообщение");return true;}
+                @Override public boolean onPrepareActionMode(ActionMode mode,Menu menu){return false;}
+                @Override public boolean onActionItemClicked(ActionMode mode,MenuItem item){if(item.getItemId()!=999)return false;mode.finish();confirm("Удалить сообщение на этом устройстве?",()->messageAction("delete",data));return true;}
+                @Override public void onDestroyActionMode(ActionMode mode){}
+            });bubble.addView(message);
+        }else if(photo||video){
+            ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setAdjustViewBounds(true);image.setMaxWidth(max);image.setMaxHeight(dp(270));image.setMinimumHeight(dp(72));bubble.addView(image,new LinearLayout.LayoutParams(max,dp(180)));
+            loadMedia(image,content.optString("path"),video,max);
+            image.setContentDescription(content.optString("name"));image.setOnClickListener(v->messageAction("open_file",data));image.setOnLongClickListener(v->{messageMenu(data,v);return true;});
+        }else{
+            TextView file=label(("audio".equals(content.optString("kind"))?"♫  ":"▤  ")+content.optString("name"),16,ink);file.setMaxWidth(max-dp(18));file.setOnClickListener(v->messageAction("open_file",data));file.setOnLongClickListener(v->{messageMenu(data,v);return true;});bubble.addView(file);
+            bubble.addView(label(String.format(java.util.Locale.ROOT,"%.2f МБ",content.optLong("len")/1000000.0),12,ink));
+        }
+        if(!data.isNull("error")){TextView error=label(data.optString("error"),12,muted());error.setMaxWidth(max-dp(18));bubble.addView(error);}
+        LinearLayout meta=horizontal();meta.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+        String time=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(new java.util.Date(data.optLong("time")*1000L));
+        TextView stamp=label(time+(mine?(data.optBoolean("pending")?"  ◷":"  ✓✓"):""),11,photo||video?muted():ink);stamp.setGravity(Gravity.RIGHT);meta.addView(stamp,new LinearLayout.LayoutParams(0,-2,1));
+        TextView more=label("⋮",17,photo||video?muted():ink);more.setGravity(Gravity.CENTER);more.setContentDescription("Действия с сообщением");meta.addView(more,new LinearLayout.LayoutParams(dp(28),dp(24)));more.setOnClickListener(v->messageMenu(data,v));bubble.addView(meta,new LinearLayout.LayoutParams(-1,-2));
+        return outer;
+    }
+    private void loadMedia(ImageView image,String path,boolean video,int width){
+        image.setTag(path);
+        android.graphics.Bitmap cached=imageCache.get(path);
+        if(cached!=null){showBitmap(image,cached,width);return;}
+        try{thumbnails.execute(()->{
+            android.graphics.Bitmap bmp=null;Drawable drawable=null;
+            try{
+                if(video){android.media.MediaMetadataRetriever mm=new android.media.MediaMetadataRetriever();try{mm.setDataSource(path);if(android.os.Build.VERSION.SDK_INT>=27)bmp=mm.getScaledFrameAtTime(0,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,320,180);else bmp=mm.getFrameAtTime();}finally{mm.release();}}
+                else if(android.os.Build.VERSION.SDK_INT>=28){
+                    drawable=android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(new File(path)),(decoder,info,source)->{
+                        int w=info.getSize().getWidth(),h=info.getSize().getHeight();float scale=Math.min(1f,480f/Math.max(1,Math.max(w,h)));decoder.setTargetSize(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
+                    });
+                    if(drawable instanceof BitmapDrawable){bmp=((BitmapDrawable)drawable).getBitmap();drawable=null;}
+                }else{android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeFile(path,o);o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>480)o.inSampleSize*=2;o.inJustDecodeBounds=false;bmp=android.graphics.BitmapFactory.decodeFile(path,o);}
+            }catch(Exception e){android.util.Log.w("Easy","Preview",e);}
+            if(bmp!=null)imageCache.put(path,bmp);
+            final android.graphics.Bitmap result=bmp;final Drawable anim=drawable;
+            runOnUiThread(()->{if(destroyed||!path.equals(image.getTag()))return;if(result!=null)showBitmap(image,result,width);else if(anim!=null){image.setImageDrawable(anim);resizeMedia(image,anim.getIntrinsicWidth(),anim.getIntrinsicHeight(),width);if(anim instanceof Animatable){Animatable a=(Animatable)anim;if(image.isAttachedToWindow())a.start();image.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){public void onViewAttachedToWindow(View v){a.start();}public void onViewDetachedFromWindow(View v){a.stop();}});}}});
+        });}catch(java.util.concurrent.RejectedExecutionException ignored){}
+    }
+    private void showBitmap(ImageView image,android.graphics.Bitmap bitmap,int width){image.setImageBitmap(bitmap);resizeMedia(image,bitmap.getWidth(),bitmap.getHeight(),width);}
+    private void resizeMedia(ImageView image,int w,int h,int width){if(w<=0||h<=0)return;float scale=Math.min((float)width/w,(float)dp(270)/h);image.setLayoutParams(new LinearLayout.LayoutParams(Math.max(dp(48),Math.round(w*scale)),Math.max(dp(48),Math.round(h*scale))));}
     public void easyOpenPhoto(String name,String path){
         runOnUiThread(()->{
             closeComposer();
@@ -316,9 +350,6 @@ public final class EasyActivity extends NativeActivity {
                 android.util.Log.w("Easy","Open photo",e);
             }
         });
-    }
-    public void easyComposerClear(String key,String expected){
-        runOnUiThread(()->{synchronized(this){if(key.equals(composerKey)&&expected.equals(composerSnapshot)){composerSnapshot="";if(composer!=null)composer.setText("");}}});
     }
     private void discardStaged(){
         for(String path:stagedImages){File f=new File(path);f.delete();File p=f.getParentFile();if(p!=null)p.delete();}
@@ -396,8 +427,7 @@ public final class EasyActivity extends NativeActivity {
             });
         }
         attachmentScroll.setVisibility(n>0?android.view.View.VISIBLE:android.view.View.GONE);
-        int h=dp(52+(n>0?94:0));
-        if(composerPopup!=null&&composerPopup.isShowing()&&composerPopup.getHeight()!=h){composerPopup.update(-1,h);composerPopup.getContentView().post(()->updateSafeArea());}
+        if(list!=null&&rows!=null&&list.getLastVisiblePosition()>=rows.getCount()-1)list.post(()->{if(list!=null&&rows!=null&&rows.getCount()>0)list.setSelection(rows.getCount()-1);});
     }
     private boolean stageImage(Uri uri,Runnable release){
         if(uri==null||!"content".equals(uri.getScheme())||stagedImages.size()+importing>=8)return false;

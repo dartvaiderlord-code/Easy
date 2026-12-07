@@ -1,6 +1,6 @@
 use eframe::egui;
 use std::path::Path;
-use winit::platform::android::activity::AndroidApp;
+use crate::android_files::AndroidApp;
 pub enum Target { Draft(String), GroupDraft(String), Search, ChatSearch, GroupName, GallerySearch, Name }
 pub struct Pending {pub token:String,pub target:Target,pub started:std::time::Instant}
 #[derive(serde::Deserialize)]
