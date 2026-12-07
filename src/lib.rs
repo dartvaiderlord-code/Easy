@@ -1481,11 +1481,16 @@ impl eframe::App for Easy {
         if self.settings {
             let mut open = true;
             egui::Window::new("Настройки").constrain_to(safe).open(&mut open).collapsible(false)
-                .resizable(false).default_width((safe.width()-32.0).clamp(220.0,360.0))
+                .resizable(true).default_width((safe.width()-32.0).clamp(240.0,440.0))
                 .show(ctx, |ui| {
                 egui::ScrollArea::vertical().max_height((safe.height()-90.0).max(60.0)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y=9.0;
-                ui.label(RichText::new("Оформление").strong());
+                ui.spacing_mut().item_spacing.y=15.0;
+                ui.spacing_mut().interact_size.y=34.0;
+                ui.spacing_mut().button_padding=egui::vec2(12.0,8.0);
+                ui.spacing_mut().icon_width=22.0;
+                ui.spacing_mut().icon_spacing=10.0;
+                for (kind,font) in &mut ui.style_mut().text_styles {font.size=match kind {egui::TextStyle::Heading=>22.0,egui::TextStyle::Small=>14.0,_=>17.0};}
+                ui.label(RichText::new("Тема").size(21.0).strong());
                 let old=self.dark;
                 ui.horizontal(|ui|{
                     ui.selectable_value(&mut self.dark,false,"Светлая");
@@ -1493,7 +1498,7 @@ impl eframe::App for Easy {
                 });
                 if old!=self.dark {apply_theme(ctx,self.dark);}
                 ui.separator();
-                ui.label(RichText::new("Устройство").strong());
+                ui.label(RichText::new("Устройство").size(21.0).strong());
                 ui.label("Имя устройства");
                 field!(self,ui,name_edit,"Имя устройства",ui.available_width(),34.0,native_input::Target::Name);
                 if ui.button("Сохранить имя").clicked() {
@@ -1506,9 +1511,9 @@ impl eframe::App for Easy {
                     if ui.selectable_label(self.avatar == i, format!("Цвет {}",i+1)).clicked() { self.avatar = i; }
                 }});
                 ui.separator();
-                ui.label(RichText::new("Сообщения и файлы").strong());
+                ui.label(RichText::new("Сообщения и файлы").size(21.0).strong());
                 #[cfg(target_os = "android")]
-                if ui.checkbox(&mut self.background, "Получать сообщения в фоне").changed() {
+                if ui.checkbox(&mut self.background, "Работа в фоне").changed() {
                     if let Some(app) = &self.android_app {
                         if let Err(e) = android_files::background(app, self.background) { self.status = e; self.background = false; }
                     }
@@ -1518,13 +1523,10 @@ impl eframe::App for Easy {
                 if ui.checkbox(&mut self.auto_accept, "Автоматически принимать файлы").changed() {
                     if let Some(n) = &self.net { n.set_auto_accept(self.auto_accept); }
                 }
-                if self.auto_accept {
-                    ui.label(RichText::new("Любое устройство в доступной сети сможет отправлять файлы без подтверждения.").weak().small());
-                }
                 #[cfg(target_os = "windows")]
                 {
-                    ui.checkbox(&mut self.notifications,"Уведомления о сообщениях и файлах");
-                    ui.add_enabled(self.tray.is_some(), egui::Checkbox::new(&mut self.tray_enabled, "Закрывать окно в трей"));
+                    ui.checkbox(&mut self.notifications,"Уведомления");
+                    ui.add_enabled(self.tray.is_some(), egui::Checkbox::new(&mut self.tray_enabled, "Работа в фоне"));
                     let mut desired = self.autostart;
                     if ui.checkbox(&mut desired, "Запускать вместе с Windows").changed() {
                         match windows_tray::autostart(desired) {
@@ -1534,8 +1536,8 @@ impl eframe::App for Easy {
                     }
                 }
                 ui.separator();
-                ui.label(RichText::new("Передача файлов").strong());
-                ui.label("Скорость исходящей передачи (на файл)");
+                ui.label(RichText::new("Скорость").size(21.0).strong());
+                ui.label("Исходящая скорость (на файл)");
                 ui.selectable_value(&mut self.unlimited, true, "Без ограничений");
                 ui.selectable_value(&mut self.unlimited, false, "Ограничить скорость");
                 if self.unlimited {

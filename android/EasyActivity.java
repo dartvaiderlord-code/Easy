@@ -348,25 +348,37 @@ public final class EasyActivity extends Activity {
         dialog().setItems(options,(d,w)->{switch(w){case 0:searchDialog();break;case 1:rememberDraft();closeComposer();search="";action("gallery","value",true);break;case 2:action("speed","peer",composerKey);break;case 3:confirm("Удалить локальную историю чата?",()->action("delete_chat","peer",composerKey));break;case 4:localSettings=true;buildScreen();break;}}).show();
     }
     private void confirm(String text,Runnable run){dialog().setMessage(text).setPositiveButton("Удалить",(d,w)->run.run()).setNegativeButton("Отмена",null).show();}
+    private void settingsAdd(LinearLayout content,View view,int height){
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,height);p.bottomMargin=dp(10);content.addView(view,p);
+    }
+    private void settingsHeading(LinearLayout content,String title){
+        TextView heading=label(title,21,fg());heading.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);heading.setPadding(0,dp(18),0,dp(10));settingsAdd(content,heading,-2);
+    }
+    private Button settingsButton(){
+        Button b=new Button(this);b.setAllCaps(false);b.setTextSize(17);b.setTextColor(fg());b.setMinHeight(dp(54));b.setPadding(dp(12),dp(8),dp(12),dp(8));
+        b.setBackgroundTintList(ColorStateList.valueOf(surface()));return b;
+    }
+    private Switch settingsSwitch(){
+        Switch s=new Switch(this);s.setTextSize(18);s.setTextColor(fg());s.setMinHeight(dp(62));s.setPadding(dp(14),dp(10),dp(12),dp(10));s.setSwitchPadding(dp(14));s.setBackground(rounded(surface(),12));return s;
+    }
     private void buildSettings(){
-        ScrollView scroll=new ScrollView(this);LinearLayout content=column();content.setPadding(dp(16),dp(8),dp(16),dp(16));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        content.addView(heading("Оформление"));LinearLayout themes=horizontal();
-        Button light=new Button(this);light.setText("Светлая");light.setEnabled(composerDark);light.setOnClickListener(v->action("theme","value",false));
-        Button dark=new Button(this);dark.setText("Тёмная");dark.setEnabled(!composerDark);dark.setOnClickListener(v->action("theme","value",true));
-        themes.addView(light,new LinearLayout.LayoutParams(0,-2,1));themes.addView(dark,new LinearLayout.LayoutParams(0,-2,1));content.addView(themes);
-        content.addView(heading("Устройство"));EditText name=new EditText(this);name.setSingleLine(true);name.setTextColor(fg());name.setText(state.optString("device_name"));content.addView(name);
-        Button save=new Button(this);save.setText("Сохранить имя");save.setOnClickListener(v->action("settings","name",name.getText().toString()));content.addView(save);
-        content.addView(heading("Сообщения и файлы"));
-        Switch notifications=new Switch(this);notifications.setText("Уведомления о сообщениях и файлах");notifications.setTextColor(fg());notifications.setChecked(EasyService.enabled(this));content.addView(notifications);
+        ScrollView scroll=new ScrollView(this);LinearLayout content=column();content.setPadding(dp(20),dp(12),dp(20),dp(24));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        settingsHeading(content,"Тема");LinearLayout themes=horizontal();
+        Button light=settingsButton();light.setText("Светлая");light.setEnabled(composerDark);light.setOnClickListener(v->action("theme","value",false));
+        Button dark=settingsButton();dark.setText("Тёмная");dark.setEnabled(!composerDark);dark.setOnClickListener(v->action("theme","value",true));
+        LinearLayout.LayoutParams first=new LinearLayout.LayoutParams(0,dp(54),1);first.rightMargin=dp(8);themes.addView(light,first);themes.addView(dark,new LinearLayout.LayoutParams(0,dp(54),1));settingsAdd(content,themes,dp(54));
+        settingsHeading(content,"Устройство");EditText name=new EditText(this);name.setSingleLine(true);name.setTextSize(18);name.setPadding(dp(14),dp(8),dp(14),dp(8));name.setBackground(rounded(surface(),12));name.setTextColor(fg());name.setText(state.optString("device_name"));settingsAdd(content,name,dp(54));
+        Button save=settingsButton();save.setText("Сохранить имя");save.setOnClickListener(v->action("settings","name",name.getText().toString()));settingsAdd(content,save,dp(54));
+        settingsHeading(content,"Сообщения и файлы");
+        Switch notifications=settingsSwitch();notifications.setText("Уведомления");notifications.setTextColor(fg());notifications.setChecked(EasyService.enabled(this));settingsAdd(content,notifications,-2);
         notifications.setOnCheckedChangeListener((v,on)->{getSharedPreferences("native-ui",MODE_PRIVATE).edit().putBoolean("notifications",on).apply();if(on)requestNotificationPermission();else{android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(nm!=null){JSONArray devices=state.optJSONArray("devices");if(devices!=null)for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null)EasyService.clearPeer(this,d.optString("id"));}}}});
-        Switch background=new Switch(this);background.setText("Фоновый приём");background.setTextColor(fg());background.setChecked(state.optBoolean("background"));content.addView(background);background.setOnCheckedChangeListener((v,on)->action("settings","background",on));
-        Switch accept=new Switch(this);accept.setText("Автоматически принимать файлы");accept.setTextColor(fg());accept.setChecked(state.optBoolean("auto_accept"));content.addView(accept);accept.setOnCheckedChangeListener((v,on)->action("settings","auto_accept",on));
-        content.addView(label("Автоприём разрешает отправку файлов другим устройствам в локальной сети.",13,muted()));
-        content.addView(heading("Передача"));Switch unlimited=new Switch(this);unlimited.setText("Без ограничений");unlimited.setTextColor(fg());unlimited.setChecked(state.optBoolean("unlimited"));content.addView(unlimited);
-        EditText limit=new EditText(this);limit.setTextColor(fg());limit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);limit.setText(String.valueOf(state.optInt("limit",100)));limit.setEnabled(!unlimited.isChecked());content.addView(limit);
+        Switch background=settingsSwitch();background.setText("Работа в фоне");background.setTextColor(fg());background.setChecked(state.optBoolean("background"));settingsAdd(content,background,-2);background.setOnCheckedChangeListener((v,on)->action("settings","background",on));
+        Switch accept=settingsSwitch();accept.setText("Автоматически принимать файлы");accept.setTextColor(fg());accept.setChecked(state.optBoolean("auto_accept"));settingsAdd(content,accept,-2);accept.setOnCheckedChangeListener((v,on)->action("settings","auto_accept",on));
+        settingsHeading(content,"Скорость");Switch unlimited=settingsSwitch();unlimited.setText("Без ограничений");unlimited.setTextColor(fg());unlimited.setChecked(state.optBoolean("unlimited"));settingsAdd(content,unlimited,-2);
+        EditText limit=new EditText(this);limit.setTextColor(fg());limit.setTextSize(18);limit.setPadding(dp(14),dp(8),dp(14),dp(8));limit.setBackground(rounded(surface(),12));limit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);limit.setText(String.valueOf(state.optInt("limit",100)));limit.setEnabled(!unlimited.isChecked());settingsAdd(content,limit,dp(54));
         unlimited.setOnCheckedChangeListener((v,on)->{limit.setEnabled(!on);action("settings","unlimited",on);});
-        Button apply=new Button(this);apply.setText("Скорость, Мбит/с — сохранить");apply.setOnClickListener(v->{try{action("settings","limit",Math.max(1,Math.min(10000,Integer.parseInt(limit.getText().toString()))));}catch(Exception e){toast("Введите число от 1 до 10000");}});content.addView(apply);
-        content.addView(label("Дружок "+state.optString("version")+" · локальная сеть, трафик не зашифрован",12,muted()));
+        Button apply=settingsButton();apply.setText("Скорость, Мбит/с — сохранить");apply.setOnClickListener(v->{try{action("settings","limit",Math.max(1,Math.min(10000,Integer.parseInt(limit.getText().toString()))));}catch(Exception e){toast("Введите число от 1 до 10000");}});settingsAdd(content,apply,dp(54));
+        TextView about=label("Дружок "+state.optString("version")+" · локальная сеть, трафик не зашифрован",14,muted());about.setPadding(0,dp(20),0,0);settingsAdd(content,about,-2);
     }
     private void buildComposer(){
         LinearLayout box=column();box.setBackgroundColor(bg());root.addView(box,new LinearLayout.LayoutParams(-1,-2));
