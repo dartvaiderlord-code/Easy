@@ -22,6 +22,13 @@ def tap(x,y):
 x,y=wait_log(r"Device row at (\d+),(\d+)","EasyRust")
 tap(x,y)
 time.sleep(2)
+# Attachment button must work before focusing the keyboard.
+px,py=wait_log(r"Composer plus at (\d+),(\d+)","EasyRust")
+tap(px,py)
+wait_log(r"(Document picker requested)","EasyComposer")
+time.sleep(2)
+adb("shell","input","keyevent","4")
+time.sleep(2)
 x,y,w,h=map(int,wait_log(r"layout=(-?\d+),(-?\d+),(\d+),(\d+)","EasyComposer"))
 tap(x+w//2,y+h//2)
 wait_log(r"(Native editor focused=true)","EasyComposer")
@@ -41,7 +48,10 @@ for node in root.iter("node"):
         break
 else:
     raise RuntimeError("Native attachment button not accessible")
-wait_log(r"(Document picker requested)","EasyComposer")
+for _ in range(25):
+    if adb("logcat","-d","-s","EasyComposer:I").count("Document picker requested")>=2:break
+    time.sleep(1)
+else:raise RuntimeError("Second picker request missing")
 for _ in range(15):
     activities=adb("shell","dumpsys","activity","activities")
     if re.search(r"(?:mResumedActivity|topResumedActivity).*documentsui",activities,re.I) or re.search(r"mCurrentFocus.*documentsui",adb("shell","dumpsys","window"),re.I):break

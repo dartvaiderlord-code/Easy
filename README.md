@@ -71,3 +71,6 @@ CI публикует только Easy.apk и easy.exe в артефактах.
 - Real-device keyboard, picker and image paste require verification. Networking unchanged.
 
 CI: emulator smoke test now injects a synthetic LAN text peer, opens its chat, checks native keyboard focus, types ASCII and opens the SAF picker via the native composer plus button. Captures screenshots. Rich image paste still needs a physical keyboard/provider test.
+
+## 0.9.3 — touch targets, compact bubbles and attachment actions
+- Android reserves a minimum safe area even when OEM insets report zero. Lemon yellow/neutral charcoal theme. Chat bubble width determined by measured text or thumbnail aspect ratio instead of full-width RTL child. Media tap opens an external image viewer using a read-only URI-granted private attachment provider; other files tap-to-export on Android, tap-to-open on desktop. Audio/video retain playback controls. Staged screenshots can be submitted without reopening the editor. CI tests attachment picker before keyboard focus and again inside native composer. Real-device verification pending; the conservative inset floor may add extra padding on already-inset surfaces. No network changes.

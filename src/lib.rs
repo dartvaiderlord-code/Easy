@@ -505,7 +505,7 @@ impl Easy {
             for k in keys{
                 let c=&self.chats[&k];let connected=online(c);let selected=self.selected.as_ref()==Some(&k);
                 let subtitle:String=c.messages.last().map(|m|m.summary().chars().take(38).collect()).unwrap_or_default();
-                let color=if selected {if self.dark{Color32::from_rgb(54,63,34)}else{Color32::from_rgb(231,241,199)}} else if self.dark{Color32::from_rgb(27,31,38)}else{Color32::from_rgb(240,242,245)};
+                let color=if selected {if self.dark{Color32::from_rgb(66,57,30)}else{Color32::from_rgb(231,241,199)}} else if self.dark{Color32::from_rgb(31,31,34)}else{Color32::from_rgb(240,242,245)};
                 let frame=egui::Frame::new().fill(color).corner_radius(15).inner_margin(10);
                 let response=frame.show(ui,|ui|{
                     ui.set_min_width((ui.available_width()-2.0).max(0.0));
@@ -850,11 +850,8 @@ impl Easy {
         let room = (ui.available_height() - 54.0 - if self.progress.contains_key(&id) {24.0}else{0.0}).max(24.0);
         let mut preview_request = None;
         let mut play_request = None;
+        let mut file_request:Option<(String,PathBuf)>=None;
         let mut retry_file = None;
-        #[cfg(target_os = "android")]
-        let mut export_request = None;
-        #[cfg(not(target_os = "android"))]
-        let mut folder_request = None;
         egui::ScrollArea::vertical().id_salt(&id).max_height(room).min_scrolled_height(room).auto_shrink([false,false]).stick_to_bottom(true).show(ui, |ui| {
             if let Some(c) = self.chats.get(&id) {
                 if c.messages.is_empty() { ui.label(RichText::new("Начните диалог").weak()); }
@@ -863,13 +860,30 @@ impl Easy {
                     if !filter.is_empty() && !message.summary().to_lowercase().contains(&filter) { continue; }
                     let mine = message.mine;
                     let layout = if mine { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
+                    let max=(ui.available_width()*0.76-16.0).clamp(80.0,420.0);
+                    let bubble_width=match &message.content{
+                        Content::Text(text)=>{
+                            let width=ui.painter().layout_no_wrap(text.clone(),egui::TextStyle::Body.resolve(ui.style()),Color32::WHITE).size().x;
+                            width.max(62.0).min(max)
+                        },
+                        Content::File{name,path,..} if matches!(Kind::from_name(name),Kind::Photo|Kind::Video)=>{
+                            self.inline_cache.dimensions(path,max).x.max(62.0)
+                        },
+                        Content::File{name,..}=>{
+                            let w=ui.painter().layout_no_wrap(name.clone(),egui::FontId::proportional(13.0),Color32::WHITE).size().x;
+                            w.max(136.0).min(max)
+                        }
+                    };
                     ui.with_layout(layout, |ui| {
-                        let fill=if mine{Color32::from_rgb(216,236,108)}else if self.dark{Color32::from_rgb(39,44,54)}else{Color32::from_rgb(234,237,242)};
+                        let fill=if mine{Color32::from_rgb(255,221,61)}else if self.dark{Color32::from_rgb(43,43,46)}else{Color32::from_rgb(234,237,242)};
                         let ink=if mine{Color32::from_rgb(28,38,19)}else if self.dark{Color32::from_rgb(237,240,245)}else{Color32::from_rgb(28,34,43)};
                         let media=matches!(&message.content,Content::File{name,..} if matches!(Kind::from_name(name),Kind::Photo|Kind::Video));
+                        let padding=if media{3.0}else{8.0};
+                        let card=ui.allocate_ui_with_layout(egui::vec2(bubble_width+padding*2.0,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
+                        ui.set_width(bubble_width+padding*2.0);
                         egui::Frame::new().fill(fill).corner_radius(15).inner_margin(if media{3}else{8}).show(ui, |ui| {
                             ui.visuals_mut().override_text_color=Some(ink);
-                            ui.set_max_width((ui.available_width() * 0.78).clamp(80.0,440.0));
+                            ui.set_width(bubble_width);
                             match &message.content {
                                 Content::Text(text) => {
                                     ui.vertical(|ui| {
@@ -898,9 +912,9 @@ impl Easy {
                                             ui.label(RichText::new(name).color(ink).size(13.0));
                                             ui.label(RichText::new(format!("{:.2} МБ · {}",*len as f64/1e6,kind.label())).color(ink).size(11.0));
                                         }
-                                        ui.horizontal(|ui|{
-                                            ui.label(RichText::new(chat_ui::time_label(message.time)).color(ink).size(10.0));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                                             if message.mine{chat_ui::delivery(ui,message.pending,ink);}
+                                            ui.label(RichText::new(chat_ui::time_label(message.time)).color(ink).size(10.0));
                                         });
                                         if message.mine && message.pending {
                                             if let Some(error)=&message.file_error {
@@ -912,19 +926,21 @@ impl Easy {
                                                 }
                                             }
                                         }
-                                        if kind==Kind::Audio && ui.button("Воспроизвести").clicked(){play_request=Some((name.clone(),path.clone()));}
-                                        if !media {
-                                            ui.menu_button("Файл",|ui|{
-                                                #[cfg(not(target_os="android"))]
-                                                if ui.button("Показать в папке").clicked(){folder_request=path.parent().map(|p|p.to_path_buf());ui.close_menu();}
-                                                #[cfg(target_os="android")]
-                                                if ui.button("Сохранить как…").clicked(){export_request=Some((name.clone(),path.clone()));ui.close_menu();}
-                                            });
-                                        }
+                                        // The attachment itself is actionable.
                                     });
                                 }
                             }
-                        });
+                        }).response
+                        }).inner;
+                        if let Content::File{name,path,..}=&message.content {
+                            if !media&&message.file_error.is_none(){
+                                let click=ui.interact(card.rect,card.id.with("attachment-open"),egui::Sense::click());
+                                if click.clicked(){
+                                    if Kind::from_name(name)==Kind::Audio{play_request=Some((name.clone(),path.clone()));}
+                                    else{file_request=Some((name.clone(),path.clone()));}
+                                }
+                            }
+                        }
                     });
                     ui.add_space(2.0);
                 }
@@ -934,12 +950,21 @@ impl Easy {
             if let Some(m)=self.chats.get_mut(&id).and_then(|c|c.messages.iter_mut().find(|m|m.id.as_deref()==Some(mid.as_str()))) {m.file_error=None;}
             self.save_history();
         }
-        if let Some((name, path)) = preview_request { self.preview_image(ui.ctx(), name, path); }
+        if let Some((name, path)) = preview_request {
+            #[cfg(target_os="android")]
+            if let Some(app)=&self.android_app{
+                if let Err(e)=android_files::open_photo(app,&name,&path){self.status=e;}
+            }
+            #[cfg(not(target_os="android"))]
+            if let Err(e)=open_media(&path){self.status=e.to_string();}
+        }
+        if let Some((name,path))=file_request{
+            #[cfg(target_os="android")]
+            self.export_android(&name,&path);
+            #[cfg(not(target_os="android"))]
+            if let Err(e)=open_media(&path){self.status=e.to_string();}
+        }
         if let Some((name, path)) = play_request { self.play_media(name,path); }
-        #[cfg(target_os = "android")]
-        if let Some((name, path)) = export_request { self.export_android(&name, &path); }
-        #[cfg(not(target_os = "android"))]
-        if let Some(path) = folder_request { if let Err(e) = open_folder(&path) { self.status = e.to_string(); } }
         #[cfg(not(target_os = "android"))]
         {
             let paths: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
@@ -959,7 +984,14 @@ impl Easy {
             return;
         }
         ui.horizontal(|ui|{
-            if chat_ui::icon(ui,"plus",true).clicked(){
+            let plus=chat_ui::icon(ui,"plus",true);
+            #[cfg(target_os="android")]
+            if ui.ctx().data(|d|d.get_temp::<egui::Rect>(egui::Id::new("plus-log")))!=Some(plus.rect){
+                ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("plus-log"),plus.rect));
+                let c=plus.rect.center();let p=ui.ctx().pixels_per_point();
+                android_log(&format!("Composer plus at {},{}",(c.x*p).round() as i32,(c.y*p).round() as i32));
+            }
+            if plus.clicked(){
                 #[cfg(not(target_os="android"))]
                 if let Some(paths)=rfd::FileDialog::new().pick_files(){self.send_files(&id,paths);}
                 #[cfg(target_os="android")]
@@ -990,7 +1022,7 @@ impl Easy {
             let send_clicked=chat_ui::icon(ui,"send",true).clicked()||enter;
             #[cfg(target_os="android")]
             if send_clicked&&self.composer_staged>0 {
-                if let Some(app)=&self.android_app{let _=android_files::composer_focus(app,&id,&self.draft);}
+                if let Some(app)=&self.android_app{if let Err(e)=android_files::composer_submit(app,&id){self.status=e;}}
                 return;
             }
             if send_clicked&&!self.draft.trim().is_empty(){
@@ -1050,8 +1082,8 @@ impl eframe::App for Easy {
             let scale=ctx.pixels_per_point().max(0.1);
             let (top,bottom)=if self.composer_surface_height>0 {
                 let ratio=safe.height()/self.composer_surface_height as f32;
-                ((self.composer_top as f32*ratio).clamp(0.0,48.0),
-                 (self.composer_bottom as f32*ratio).clamp(0.0,(safe.height()-150.0).max(0.0)))
+                ((self.composer_top as f32*ratio).clamp(24.0,56.0),
+                 (self.composer_bottom as f32*ratio).max(28.0).min((safe.height()-150.0).max(28.0)))
             }else{
                 let mut top=24.0_f32;let mut bottom=28.0_f32;
                 if let Some(app)=&self.android_app{
@@ -1225,14 +1257,14 @@ fn avatar_color(i: u8) -> Color32 {
 fn accent(dark: bool) -> Color32 { if dark { Color32::from_rgb(246, 221, 78) } else { Color32::from_rgb(135, 105, 0) } }
 fn apply_theme(ctx:&egui::Context,dark:bool){
     let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
-    v.panel_fill=if dark{Color32::from_rgb(16,19,25)}else{Color32::from_rgb(250,251,252)};
-    v.window_fill=if dark{Color32::from_rgb(28,32,40)}else{Color32::WHITE};
+    v.panel_fill=if dark{Color32::from_rgb(19,19,21)}else{Color32::from_rgb(250,251,252)};
+    v.window_fill=if dark{Color32::from_rgb(32,32,35)}else{Color32::WHITE};
     v.override_text_color=Some(if dark{Color32::from_rgb(235,238,244)}else{Color32::from_rgb(29,34,44)});
-    v.widgets.inactive.bg_fill=if dark{Color32::from_rgb(34,39,48)}else{Color32::from_rgb(234,237,242)};
-    v.widgets.hovered.bg_fill=if dark{Color32::from_rgb(47,54,64)}else{Color32::from_rgb(220,225,230)};
+    v.widgets.inactive.bg_fill=if dark{Color32::from_rgb(38,38,42)}else{Color32::from_rgb(234,237,242)};
+    v.widgets.hovered.bg_fill=if dark{Color32::from_rgb(53,53,57)}else{Color32::from_rgb(220,225,230)};
     v.widgets.noninteractive.fg_stroke.color=if dark{Color32::from_rgb(174,184,197)}else{Color32::from_rgb(89,101,115)};
     v.extreme_bg_color=v.widgets.inactive.bg_fill;
-    v.selection.bg_fill=Color32::from_rgb(110,125,55);
+    v.selection.bg_fill=Color32::from_rgb(125,103,30);
     v.selection.stroke.color=accent(dark);
     for w in [&mut v.widgets.inactive,&mut v.widgets.hovered,&mut v.widgets.active]{w.corner_radius=egui::CornerRadius::same(12);}
     ctx.set_visuals(v);

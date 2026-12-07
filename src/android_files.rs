@@ -72,3 +72,6 @@ pub fn composer(app:&AndroidApp,key:&str,text:&str,geometry:&str,dark:bool)->Res
 pub fn composer_clear(app:&AndroidApp,key:&str,text:&str)->Result<(),String>{call(app,"easyComposerClear",&[key,text])}
 
 pub fn composer_focus(app:&AndroidApp,key:&str,text:&str)->Result<(),String>{call(app,"easyComposerFocus",&[key,text])}
+
+pub fn open_photo(app:&AndroidApp,name:&str,path:&std::path::Path)->Result<(),String>{call(app,"easyOpenPhoto",&[name,path.to_str().ok_or("Invalid path")?])}
+pub fn composer_submit(app:&AndroidApp,key:&str)->Result<(),String>{call(app,"easyComposerSubmit",&[key])}

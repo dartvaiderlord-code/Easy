@@ -16,4 +16,5 @@ for permission in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "POST_N
     if not any(x.get(a("name")) == name for x in root.findall("uses-permission")):
         root.insert(0, ET.Element("uses-permission", {a("name"): name}))
 ET.SubElement(app, "service", {a("name"): "org.easy.lan.EasyService", a("exported"): "false", a("foregroundServiceType"): "dataSync"})
+ET.SubElement(app, "provider", {a("name"): "org.easy.lan.EasyFileProvider", a("authorities"): "org.easy.lan.attachments", a("exported"): "false", a("grantUriPermissions"): "true"})
 tree.write(sys.argv[2], encoding="utf-8", xml_declaration=True)

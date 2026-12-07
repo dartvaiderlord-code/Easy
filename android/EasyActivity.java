@@ -74,7 +74,8 @@ public final class EasyActivity extends NativeActivity {
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         if(loc[1]<=2)top=Math.max(top,barSize("status_bar_height",24));
         if(loc[1]+surfaceHeight>=dm.heightPixels-2)bottom=Math.max(bottom,barSize("navigation_bar_height",24));
-        safeTop=top;safeBottom=bottom;
+        safeTop=Math.max(top,barSize("status_bar_height",24));
+        safeBottom=Math.max(bottom,barSize("navigation_bar_height",24));
     }
     private int barSize(String name,int fallbackDp){
         int id=getResources().getIdentifier(name,"dimen","android");
@@ -101,7 +102,7 @@ public final class EasyActivity extends NativeActivity {
             row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(pad,pad/2,pad,pad/2);
-            row.setBackgroundColor(composerDark?0xff101319:0xfffafbfc);
+            row.setBackgroundColor(composerDark?0xff131315:0xfffafbfc);
             composer=new ImageEditText();
             android.widget.TextView plus=new android.widget.TextView(this);
             plus.setText("+");plus.setTextSize(28);plus.setGravity(android.view.Gravity.CENTER);
@@ -117,11 +118,11 @@ public final class EasyActivity extends NativeActivity {
             composer.setTextColor(composerDark?0xffedf0f4:0xff222831);
             composer.setHintTextColor(composerDark?0xffaeb5bf:0xff697583);
             android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
-            bg.setColor(composerDark?0xff22262e:0xffe9edf1);bg.setCornerRadius(24*density);composer.setBackground(bg);
+            bg.setColor(composerDark?0xff26262a:0xffe9edf1);bg.setCornerRadius(24*density);composer.setBackground(bg);
             android.widget.LinearLayout inputBox=new android.widget.LinearLayout(this);
             inputBox.setOrientation(android.widget.LinearLayout.VERTICAL);
             attachmentCount=new android.widget.TextView(this);
-            attachmentCount.setTextSize(11);attachmentCount.setTextColor(composerDark?0xffd8ec6c:0xff526826);
+            attachmentCount.setTextSize(11);attachmentCount.setTextColor(composerDark?0xffffdd3d:0xff526826);
             attachmentCount.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
             inputBox.addView(attachmentCount,new android.widget.LinearLayout.LayoutParams(-1,-2));
             inputBox.addView(composer,new android.widget.LinearLayout.LayoutParams(-1,0,1));
@@ -131,7 +132,7 @@ public final class EasyActivity extends NativeActivity {
                 android.graphics.Paint paint=new android.graphics.Paint(3);
                 @Override protected void onDraw(android.graphics.Canvas canvas){
                     float x=getWidth()/2f,y=getHeight()/2f;
-                    paint.setColor(0xfff1f569);canvas.drawCircle(x,y,Math.min(x,y)-2*density,paint);
+                    paint.setColor(0xffffdd3d);canvas.drawCircle(x,y,Math.min(x,y)-2*density,paint);
                     paint.setColor(0xff202616);
                     android.graphics.Path p=new android.graphics.Path();
                     p.moveTo(x-9*density,y-8*density);p.lineTo(x+12*density,y);p.lineTo(x-9*density,y+8*density);p.lineTo(x-5*density,y);p.close();canvas.drawPath(p,paint);
@@ -172,6 +173,33 @@ public final class EasyActivity extends NativeActivity {
     public synchronized String easyComposerRead(){
         runOnUiThread(()->updateSafeArea());
         try{JSONObject obj=new JSONObject();obj.put("key",composerKey);obj.put("text",composerSnapshot);obj.put("send",composerSend);obj.put("open",composerOpen);obj.put("pick",composerPick);obj.put("attachments",new JSONArray(submittedImages));obj.put("staged",stagedImages.size()+importing);submittedImages.clear();composerPick=false;obj.put("top",safeTop);obj.put("bottom",safeBottom);obj.put("height",surfaceHeight);composerSend=false;return obj.toString();}catch(Exception e){return "{}";}
+    }
+    public void easyComposerSubmit(String key){
+        runOnUiThread(()->{
+            synchronized(this){
+                if(!key.equals(composerKey)||importing>0)return;
+                if(composer!=null)composerSnapshot=composer.getText().toString();
+                if(composerSnapshot.trim().isEmpty()&&stagedImages.isEmpty())return;
+                submittedImages.addAll(stagedImages);stagedImages.clear();composerSend=true;
+            }
+            closeComposer();
+        });
+    }
+    public void easyOpenPhoto(String name,String path){
+        runOnUiThread(()->{
+            closeComposer();
+            try{
+                Uri uri=EasyFileProvider.share(this,new File(path),name);
+                String mime=getContentResolver().getType(uri);
+                Intent intent=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                intent.setClipData(ClipData.newRawUri(name,uri));
+                startActivity(intent);
+            }catch(Exception e){
+                android.widget.Toast.makeText(this,"Не удалось открыть фото. Сохраните его через раздел «Файлы».",android.widget.Toast.LENGTH_LONG).show();
+                android.util.Log.w("Easy","Open photo",e);
+            }
+        });
     }
     public void easyComposerClear(String key,String expected){
         runOnUiThread(()->{synchronized(this){if(key.equals(composerKey)&&expected.equals(composerSnapshot)){composerSnapshot="";if(composer!=null)composer.setText("");}}});
