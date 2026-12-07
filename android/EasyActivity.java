@@ -45,7 +45,8 @@ public final class EasyActivity extends Activity {
     private ListView list;
     private Rows rows;
     private String screen="",composerKey="",lastStatus="",lastSpeed="",lastOffer="";
-    private boolean composerDark=true,localSettings=false;
+    private boolean composerDark=true,localSettings=false,selectionRefreshPending=false;
+    private String galleryFilter="";
     private final ArrayList<String> stagedImages=new ArrayList<>();
     private final java.util.HashMap<String,android.graphics.Bitmap> stagedThumbs=new java.util.HashMap<>();
     private final java.util.HashSet<String> loadingThumbs=new java.util.HashSet<>();
@@ -55,6 +56,7 @@ public final class EasyActivity extends Activity {
     private String search="";
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        composerDark=getSharedPreferences("native-ui",MODE_PRIVATE).getBoolean("dark",true);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         getWindow().getDecorView().setSystemUiVisibility(0);
         buildScreen();
@@ -94,6 +96,7 @@ public final class EasyActivity extends Activity {
                 if(!composerKey.equals(selected)){
                     rememberDraft();composer=null;discardStaged();editorGeneration++;composerKey=selected;search="";
                 }
+                if(composerDark!=dark)getSharedPreferences("native-ui",MODE_PRIVATE).edit().putBoolean("dark",dark).apply();
                 composerDark=dark;state=next;
                 String target=localSettings?"settings":next.optBoolean("gallery")?"gallery":selected.isEmpty()?"home":"chat";
                 if(changed||!screen.equals(target))buildScreen();
@@ -178,7 +181,7 @@ public final class EasyActivity extends Activity {
         setContentView(root);root.requestFocus();
         header=horizontal();header.setPadding(dp(6),dp(4),dp(6),dp(4));root.addView(header,new LinearLayout.LayoutParams(-1,dp(60)));
         if("settings".equals(screen)){addIcon(header,"back","Назад",()->{localSettings=false;buildScreen();});header.addView(heading("Настройки"),new LinearLayout.LayoutParams(0,-2,1));buildSettings();return;}
-        if("gallery".equals(screen)){addIcon(header,"back","Назад",()->action("gallery","value",false));header.addView(heading("Файлы"),new LinearLayout.LayoutParams(0,-2,1));}
+        if("gallery".equals(screen)){addIcon(header,"back","Назад",()->{search="";galleryFilter="";action("gallery","value",false);});header.addView(heading("Файлы"),new LinearLayout.LayoutParams(0,-2,1));addIcon(header,"search","Поиск файлов",()->searchDialog());buildGalleryFilters();}
         else if("home".equals(screen)){
             header.addView(brandLogo(),new LinearLayout.LayoutParams(dp(38),dp(38)));
             title=heading("Easy");title.setTextColor(accent());title.setPadding(dp(9),0,0,0);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
@@ -193,6 +196,13 @@ public final class EasyActivity extends Activity {
         rows=new Rows();list.setAdapter(rows);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         if("chat".equals(screen)){buildComposer();list.addOnLayoutChangeListener((v,a,b,c,d,oa,ob,oc,od)->{if(d<od&&rows!=null&&rows.getCount()>0&&list.getLastVisiblePosition()>=rows.getCount()-2)list.post(()->{if(list!=null&&rows!=null)list.setSelection(rows.getCount()-1);});});}
         refreshRows();
+    }
+    private void buildGalleryFilters(){
+        HorizontalScrollView bar=new HorizontalScrollView(this);bar.setHorizontalScrollBarEnabled(false);
+        LinearLayout filters=horizontal();filters.setPadding(dp(9),dp(2),dp(9),dp(5));bar.addView(filters);
+        String[] keys={"","photo","video","audio","file"},names={"Все","Фото","Видео","Аудио","Файлы"};
+        for(int i=0;i<keys.length;i++){final String key=keys[i];TextView chip=label(names[i],14,key.equals(galleryFilter)?outgoingInk():fg());chip.setPadding(dp(14),dp(10),dp(14),dp(10));chip.setGravity(Gravity.CENTER);chip.setBackground(rounded(key.equals(galleryFilter)?outgoing():surface(),18));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.rightMargin=dp(6);filters.addView(chip,p);chip.setOnClickListener(v->{galleryFilter=key;for(int z=0;z<filters.getChildCount();z++){TextView child=(TextView)filters.getChildAt(z);boolean selected=keys[z].equals(key);child.setBackground(rounded(selected?outgoing():surface(),18));child.setTextColor(selected?outgoingInk():fg());}refreshRows();});}
+        root.addView(bar,new LinearLayout.LayoutParams(-1,-2));
     }
     private void searchDialog(){
         EditText e=new EditText(this);e.setSingleLine(true);e.setText(search);
@@ -250,13 +260,17 @@ public final class EasyActivity extends Activity {
         if("chat".equals(screen)&&state.optBoolean("older")&&search.isEmpty()){try{data.add(new JSONObject().put("older",true));}catch(Exception ignored){}}
         if(source!=null)for(int i=0;i<source.length();i++){
             JSONObject row=source.optJSONObject(i);if(row==null)continue;
+            if("gallery".equals(screen)&&!galleryFilter.isEmpty()&&(row.optJSONObject("content")==null||!galleryFilter.equals(row.optJSONObject("content").optString("kind"))))continue;
             if(!search.isEmpty()&&!row.toString().toLowerCase(java.util.Locale.ROOT).contains(search))continue;
             data.add(row);
         }
+        if("gallery".equals(screen)&&state.optBoolean("files_older"))try{data.add(new JSONObject().put("more_files",true));}catch(Exception ignored){}
         if(data.isEmpty())try{data.add(new JSONObject().put("empty","home".equals(screen)?"Поиск устройств…":"gallery".equals(screen)?"Нет файлов":"Начните диалог"));}catch(Exception ignored){}
         String fingerprint=data.toString();if(fingerprint.equals(rows.fingerprint))return;
-        if("chat".equals(screen)&&list.findFocus() instanceof TextView){TextView focused=(TextView)list.findFocus();if(focused.hasSelection()){list.postDelayed(()->{if(!destroyed)refreshRows();},500);return;}}
-        int first=list.getFirstVisiblePosition(),top=list.getChildCount()>0?list.getChildAt(0).getTop():0;String anchor=first<rows.items.size()?rowKey(rows.items.get(first)):"";
+        if("chat".equals(screen)&&list.findFocus() instanceof TextView){TextView focused=(TextView)list.findFocus();if(focused.hasSelection()){if(!selectionRefreshPending){selectionRefreshPending=true;list.postDelayed(()->{selectionRefreshPending=false;if(!destroyed)refreshRows();},500);}return;}}
+        int first=list.getFirstVisiblePosition(),top=list.getChildCount()>0?list.getChildAt(0).getTop():0;
+        if(first<rows.items.size()&&rows.items.get(first).optBoolean("older")&&list.getChildCount()>1){first++;top=list.getChildAt(1).getTop();}
+        String anchor=first<rows.items.size()?rowKey(rows.items.get(first)):"";
         boolean atEnd=rows.items.isEmpty()||list.getLastVisiblePosition()>=rows.items.size()-1;
         rows.items=data;rows.fingerprint=fingerprint;rows.notifyDataSetChanged();
         if("chat".equals(screen)&&atEnd)list.setSelection(data.size()-1);
@@ -272,11 +286,12 @@ public final class EasyActivity extends Activity {
         @Override public View getView(int i,View old,android.view.ViewGroup parent){
             JSONObject data=items.get(i);String tag=screen+":"+data.toString();
             if(old!=null&&tag.equals(old.getTag()))return old;
-            View v=data.has("empty")?emptyRow(data.optString("empty")):data.optBoolean("older")?olderRow():"home".equals(screen)?deviceRow(data):messageRow(data,"gallery".equals(screen));
+            View v=data.has("empty")?emptyRow(data.optString("empty")):data.optBoolean("older")?olderRow():data.optBoolean("more_files")?moreFilesRow():"home".equals(screen)?deviceRow(data):messageRow(data,"gallery".equals(screen));
             v.setTag(tag);return v;
         }
     }
     private View emptyRow(String text){TextView v=label(text,15,muted());v.setGravity(Gravity.CENTER);v.setPadding(dp(12),dp(20),dp(12),dp(20));return v;}
+    private View moreFilesRow(){TextView v=label("Загрузить ещё файлы",14,accent());v.setPadding(dp(12),dp(15),dp(12),dp(15));v.setGravity(Gravity.CENTER);v.setOnClickListener(x->action("more_files"));return v;}
     private View olderRow(){TextView v=label("Загрузить предыдущие сообщения",14,accent());v.setPadding(dp(12),dp(15),dp(12),dp(15));v.setGravity(Gravity.CENTER);v.setOnClickListener(x->action("older"));return v;}
     private View deviceRow(JSONObject data){
         LinearLayout outer=column();outer.setPadding(0,dp(4),0,dp(4));LinearLayout row=horizontal();row.setPadding(dp(12),dp(10),dp(12),dp(10));row.setBackground(rounded(surface(),16));outer.addView(row,new LinearLayout.LayoutParams(-1,-2));

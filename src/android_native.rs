@@ -22,7 +22,7 @@ fn row(e:&Easy,peer:&str,index:usize,m:&Message)->Value{
     let progress=m.id.as_ref().and_then(|id|e.file_progress.get(&(peer.to_owned(),id.clone()))).map(|(done,total,_)|if *total==0{100}else{((*done as u128*100/ *total as u128).min(100)) as u32});
     json!({"peer":peer,"index":index,"stamp":stamp(m),"mine":m.mine,"time":m.time,"pending":m.pending,"error":m.file_error,"content":content,"progress":progress})
 }
-fn snapshot(e:&Easy,limit:usize,active:bool)->Value{
+fn snapshot(e:&Easy,limit:usize,file_limit:usize,active:bool)->Value{
     let mut keys:Vec<_>=e.chats.keys().collect();
     keys.sort_by_key(|k|(!online(&e.chats[*k]),std::cmp::Reverse(e.chats[*k].messages.last().map(|m|m.time).unwrap_or(0)),e.chats[*k].peer.who.name.to_lowercase()));
     let devices:Vec<_>=keys.into_iter().map(|k|{
@@ -32,19 +32,19 @@ fn snapshot(e:&Easy,limit:usize,active:bool)->Value{
         let start=c.messages.len().saturating_sub(limit);
         (c.messages.iter().enumerate().skip(start).map(|(i,m)|row(e,id,i,m)).collect::<Vec<_>>(),start>0,c.peer.who.name.clone(),online(c))
     }else{(Vec::new(),false,String::new(),false)};
-    let mut files=Vec::new();
+    let mut files=Vec::new();let mut files_older=false;
     if e.gallery{
         for (peer,c) in &e.chats{for (i,m) in c.messages.iter().enumerate(){if matches!(&m.content,Content::File{..}){files.push((m.time,row(e,peer,i,m)));}}}
-        files.sort_by_key(|(time,_)|std::cmp::Reverse(*time));files.truncate(500);
+        files.sort_by_key(|(time,_)|std::cmp::Reverse(*time));files_older=files.len()>file_limit;files.truncate(file_limit);
     }
     let offer=e.offers.front().map(|o|json!({"peer":o.peer.who.name,"name":o.name,"len":o.len}));
-    json!({"selected":e.selected,"name":name,"online":connected,"devices":devices,"messages":messages,"older":older,"gallery":e.gallery,"files":files.into_iter().map(|(_,r)|r).collect::<Vec<_>>(),"dark":e.dark,"device_name":e.name_edit,"background":e.background,"auto_accept":e.auto_accept,"unlimited":e.unlimited,"limit":e.limit,"status":e.status,"speed":e.speed_result,"offer":offer,"busy":e.pending_file.is_some(),"version":env!("CARGO_PKG_VERSION"),"active":active})
+    json!({"selected":e.selected,"name":name,"online":connected,"devices":devices,"messages":messages,"older":older,"gallery":e.gallery,"files":files.into_iter().map(|(_,r)|r).collect::<Vec<_>>(),"files_older":files_older,"dark":e.dark,"device_name":e.name_edit,"background":e.background,"auto_accept":e.auto_accept,"unlimited":e.unlimited,"limit":e.limit,"status":e.status,"speed":e.speed_result,"offer":offer,"busy":e.pending_file.is_some(),"version":env!("CARGO_PKG_VERSION"),"active":active})
 }
-fn state_fingerprint(e:&Easy,limit:usize)->u64{
+fn state_fingerprint(e:&Easy,limit:usize,file_limit:usize)->u64{
     use std::hash::{Hash,Hasher};
     let mut h=std::collections::hash_map::DefaultHasher::new();
     e.selected.hash(&mut h);e.gallery.hash(&mut h);e.dark.hash(&mut h);e.name_edit.hash(&mut h);
-    e.background.hash(&mut h);e.auto_accept.hash(&mut h);e.unlimited.hash(&mut h);e.limit.hash(&mut h);
+    e.background.hash(&mut h);e.auto_accept.hash(&mut h);e.unlimited.hash(&mut h);e.limit.hash(&mut h);file_limit.hash(&mut h);
     e.status.hash(&mut h);e.speed_result.hash(&mut h);e.pending_file.is_some().hash(&mut h);limit.hash(&mut h);
     if let Some(o)=e.offers.front(){o.peer.who.name.hash(&mut h);o.name.hash(&mut h);o.len.hash(&mut h);}
     let mut keys:Vec<_>=e.chats.keys().collect();keys.sort();
@@ -70,7 +70,7 @@ fn message(e:&Easy,a:&Value)->Option<(String,usize,Message)>{
     if a.get("stamp")?.as_str()?!=stamp(m){return None;}
     Some((peer,i,m.clone()))
 }
-fn act(e:&mut Easy,a:Value,limit:&mut usize){
+fn act(e:&mut Easy,a:Value,limit:&mut usize,file_limit:&mut usize){
     let op=a["op"].as_str().unwrap_or("");
     let key=a["peer"].as_str().unwrap_or("").to_owned();
     match op{
@@ -85,7 +85,8 @@ fn act(e:&mut Easy,a:Value,limit:&mut usize){
         },
         "pick"=>{if e.selected.as_ref()==Some(&key){e.pick_android(key);}},
         "voice"=>{if e.selected.as_ref()==Some(&key){e.voice(key);}},
-        "gallery"=>e.gallery=a["value"].as_bool().unwrap_or(false),
+        "gallery"=>{e.gallery=a["value"].as_bool().unwrap_or(false);*file_limit=100;},
+        "more_files"=>*file_limit=(*file_limit+100).min(100_000),
         "delete_chat"=>{if e.chats.contains_key(&key){e.delete_local(LocalAction::Chat(key));}},
         "delete"|"delete_file"|"retry"|"open_file"|"save_file"=>{
             if let Some((peer,i,m))=message(e,&a){
@@ -129,17 +130,17 @@ pub extern "system" fn Java_org_easy_lan_EasyActivity_nativeRun(mut env:JNIEnv,a
     easy.android_app=Some(app);
     if easy.background{if let Some(app)=&easy.android_app{let _=android_files::background(app,true);}}
     android_log("Easy UI initialized (native Android; Rust engine)");
-    let mut last:Option<u64>=None;let mut limit=100usize;
+    let mut last:Option<u64>=None;let mut limit=100usize;let mut file_limit=100usize;
     loop{
         let commands=match easy.android_app.as_ref().and_then(|app|android_files::read_json::<Commands>(app,"easyNativeCommands").ok()){Some(v)=>v,None=>break};
         if commands.stop{break;}
-        for a in commands.actions{act(&mut easy,a,&mut limit);}
+        for a in commands.actions{act(&mut easy,a,&mut limit,&mut file_limit);}
         if commands.active{
             easy.poll(&ctx);
             easy.poll_android_files();
-            let fingerprint=state_fingerprint(&easy,limit);
+            let fingerprint=state_fingerprint(&easy,limit,file_limit);
             if Some(fingerprint)!=last{
-                let state=snapshot(&easy,limit,true).to_string();
+                let state=snapshot(&easy,limit,file_limit,true).to_string();
                 if let Some(app)=&easy.android_app{if android_files::publish(app,&state).is_err(){break;}}
                 last=Some(fingerprint);
             }
