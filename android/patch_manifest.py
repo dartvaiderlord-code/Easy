@@ -7,6 +7,10 @@ a = lambda s: "{%s}%s" % (ns, s)
 tree = ET.parse(sys.argv[1])
 root = tree.getroot()
 app = root.find("application")
+# Custom Java Activity/Service require the DEX class loader.
+assert app is not None
+app.set(a("hasCode"), "true")
+app.set(a("extractNativeLibs"), "true")
 for permission in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "POST_NOTIFICATIONS", "WAKE_LOCK", "RECORD_AUDIO"]:
     name = "android.permission." + permission
     if not any(x.get(a("name")) == name for x in root.findall("uses-permission")):

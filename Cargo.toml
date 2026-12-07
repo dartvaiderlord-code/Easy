@@ -1,6 +1,6 @@
 [package]
 name = "easy"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -33,6 +33,8 @@ min_sdk_version = 23
 target_sdk_version = 34
 [package.metadata.android.application]
 label = "Easy"
+has_code = true
+extract_native_libs = true
 [package.metadata.android.application.activity]
 name = "org.easy.lan.EasyActivity"
 config_changes = "orientation|keyboardHidden|screenSize|screenLayout|uiMode"

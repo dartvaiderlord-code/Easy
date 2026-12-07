@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - run: rustup target add aarch64-linux-android
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
       - run: cargo install cargo-apk --version 0.10.0 --locked
       - uses: actions/setup-java@v5
         with:
@@ -63,18 +63,7 @@ jobs:
         run: cargo apk build --release --lib
       - name: Compile Android storage bridge and package DEX
         run: |
-          set -euo pipefail
-          TOOLS="$ANDROID_HOME/build-tools/34.0.0"
-          PLATFORM="$ANDROID_HOME/platforms/android-34/android.jar"
-          mkdir -p "$RUNNER_TEMP/easy-java/classes" "$RUNNER_TEMP/easy-java/dex"
-          javac -source 8 -target 8 -classpath "$PLATFORM" -d "$RUNNER_TEMP/easy-java/classes" android/*.java
-          jar cf "$RUNNER_TEMP/easy-java/bridge.jar" -C "$RUNNER_TEMP/easy-java/classes" .
-          "$TOOLS/d8" --min-api 23 --lib "$PLATFORM" --output "$RUNNER_TEMP/easy-java/dex" "$RUNNER_TEMP/easy-java/bridge.jar"
-          python3 android/patch_manifest.py target/release/apk/AndroidManifest.xml "$RUNNER_TEMP/AndroidManifest.xml"
-          "$TOOLS/aapt" package -f -M "$RUNNER_TEMP/AndroidManifest.xml" -I "$PLATFORM" -F "$RUNNER_TEMP/easy-manifest.apk"
-          python3 android/add_dex.py target/release/apk/Easy.apk "$RUNNER_TEMP/easy-java/dex/classes.dex" "$RUNNER_TEMP/easy-unsigned.apk" "$RUNNER_TEMP/easy-manifest.apk"
-          "$TOOLS/zipalign" -p -f 4 "$RUNNER_TEMP/easy-unsigned.apk" "$RUNNER_TEMP/easy-aligned.apk"
-          "$TOOLS/apksigner" sign --ks "$CARGO_APK_RELEASE_KEYSTORE" --ks-pass env:CARGO_APK_RELEASE_KEYSTORE_PASSWORD --out target/release/apk/Easy.apk "$RUNNER_TEMP/easy-aligned.apk"
+          bash android/package_apk.sh target/release/apk
       - name: Verify installable APK
         run: |
           APK=target/release/apk/Easy.apk
@@ -83,6 +72,8 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c 4 "$APK"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | grep -F "launchable-activity: name='org.easy.lan.EasyActivity'"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump xmltree "$APK" AndroidManifest.xml | grep -F "org.easy.lan.EasyService"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump xmltree "$APK" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
+          grep -E "android:hasCode.*0xffffffff" "$RUNNER_TEMP/manifest.txt"
           unzip -t "$APK" | tail -1
           ls -lh "$APK"
       - uses: actions/upload-artifact@v4
@@ -90,3 +81,29 @@ jobs:
           name: Easy-Android-arm64-alpha
           path: target/release/apk/Easy.apk
           if-no-files-found: error
+      - name: Build x86_64 smoke-test APK
+        run: |
+          cargo apk build --release --lib --target x86_64-linux-android
+          bash android/package_apk.sh target/release/apk
+          cp target/release/apk/Easy.apk "$RUNNER_TEMP/Easy-smoke.apk"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Launch Android 14 emulator and verify app startup
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: bash android/smoke_test.sh "$RUNNER_TEMP/Easy-smoke.apk"
+      - name: Upload startup diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-startup-log
+          path: android-startup.log
+          if-no-files-found: ignore

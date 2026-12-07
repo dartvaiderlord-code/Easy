@@ -48,6 +48,8 @@ struct Easy {
     android_app: Option<winit::platform::android::activity::AndroidApp>,
     #[cfg(target_os = "android")]
     pending_file: Option<android_files::Pending>,
+    #[cfg(target_os = "android")]
+    background_initialized: bool,
 }
 impl Easy {
     fn new(cc: &eframe::CreationContext<'_>, data: PathBuf) -> Self {
@@ -92,6 +94,8 @@ impl Easy {
             android_app: None,
             #[cfg(target_os = "android")]
             pending_file: None,
+            #[cfg(target_os = "android")]
+            background_initialized: false,
         }
     }
     fn chat(&mut self, peer: Peer) -> &mut Chat {
@@ -867,6 +871,11 @@ impl eframe::App for Easy {
         self.poll_tray(ctx);
         #[cfg(target_os = "android")]
         self.poll_android_files();
+        #[cfg(target_os = "android")]
+        if !self.background_initialized {
+            self.background_initialized = true;
+            if self.background { if let Some(app) = &self.android_app { if let Err(e) = android_files::background(app,true) { self.status = e; self.background = false; } } }
+        }
         ctx.request_repaint_after(Duration::from_millis(250));
         let mut safe = ctx.screen_rect();
         #[cfg(target_os = "android")]
@@ -1088,12 +1097,26 @@ pub fn desktop() -> eframe::Result<()> {
 #[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    let base = app.internal_data_path().expect("Android internal data directory");
+    std::panic::set_hook(Box::new(|info| android_log(&format!("Rust panic: {info}"))));
+    android_log("android_main entered");
+    let Some(base) = app.internal_data_path() else {
+        android_log("Missing internal data directory"); return;
+    };
     let options = eframe::NativeOptions { android_app: Some(app.clone()), ..Default::default() };
-    let _ = eframe::run_native("Easy", options, Box::new(move |cc| {
+    let result = eframe::run_native("Easy", options, Box::new(move |cc| {
         let mut easy = Easy::new(cc, base);
-        if easy.background { let _ = android_files::background(&app, true); }
         easy.android_app = Some(app);
+        android_log("Easy UI initialized");
         Ok(Box::new(easy))
     }));
+    if let Err(e) = result { android_log(&format!("eframe startup error: {e}")); }
+}
+
+#[cfg(target_os = "android")]
+fn android_log(message: &str) {
+    #[link(name = "log")]
+    extern "C" { fn __android_log_write(priority: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32; }
+    if let Ok(message) = std::ffi::CString::new(message) {
+        unsafe { __android_log_write(4, b"EasyRust\0".as_ptr().cast(), message.as_ptr()); }
+    }
 }

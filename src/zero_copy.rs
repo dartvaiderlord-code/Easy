@@ -64,7 +64,19 @@ fn native_step(file: &File, socket: &TcpStream, offset: u64, amount: u64) -> io:
     let mut position: libc::off64_t = offset.try_into().map_err(|_|io::Error::new(io::ErrorKind::InvalidInput,"File offset overflow"))?;
     loop {
         // Explicit 64-bit offset; does not change the file descriptor position.
+        #[cfg(target_os = "linux")]
         let n = unsafe { libc::sendfile64(socket.as_raw_fd(), file.as_raw_fd(), &mut position, amount as usize) };
+        #[cfg(target_os = "android")]
+        let n = {
+            type Sendfile = unsafe extern "C" fn(libc::c_int, libc::c_int, *mut libc::off64_t, libc::size_t) -> libc::ssize_t;
+            static API: std::sync::OnceLock<Option<Sendfile>> = std::sync::OnceLock::new();
+            let api = API.get_or_init(|| unsafe {
+                let p = libc::dlsym(libc::RTLD_DEFAULT, b"sendfile64\0".as_ptr().cast());
+                if p.is_null() { None } else { Some(std::mem::transmute::<*mut libc::c_void, Sendfile>(p)) }
+            });
+            let Some(sendfile) = api else { return Ok(Step::Unsupported); };
+            unsafe { sendfile(socket.as_raw_fd(),file.as_raw_fd(),&mut position,amount as usize) }
+        };
         if n >= 0 { return Ok(Step::Sent(n as u64)); }
         let e = io::Error::last_os_error();
         match e.raw_os_error() {
