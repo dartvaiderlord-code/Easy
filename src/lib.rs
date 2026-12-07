@@ -1,5 +1,7 @@
 mod net;
 mod storage;
+#[cfg(target_os = "android")]
+mod android_files;
 use storage::{Settings, Content, Message, SavedChat};
 use eframe::egui::{self, Color32, RichText};
 use net::{Event, Network, Peer};
@@ -11,11 +13,13 @@ struct Easy {
     net: Option<Network>, rx: Receiver<Event>, chats: HashMap<String, Chat>,
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
-    status: String, path: String, data: PathBuf,
+    status: String, data: PathBuf,
     search: String, name_edit: String, avatar: u8, saved: Settings,
     preview: Option<(String, egui::TextureHandle)>,
     #[cfg(target_os = "android")]
     android_app: Option<winit::platform::android::activity::AndroidApp>,
+    #[cfg(target_os = "android")]
+    pending_file: Option<android_files::Pending>,
 }
 impl Easy {
     fn new(cc: &eframe::CreationContext<'_>, data: PathBuf) -> Self {
@@ -38,9 +42,11 @@ impl Easy {
         apply_theme(&cc.egui_ctx, saved.dark);
         Self { net, rx, chats, selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
             dark: saved.dark, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
-            status, path: String::new(), data, search: String::new(), name_edit, avatar: saved.avatar, saved, preview: None,
+            status, data, search: String::new(), name_edit, avatar: saved.avatar, saved, preview: None,
             #[cfg(target_os = "android")]
             android_app: None,
+            #[cfg(target_os = "android")]
+            pending_file: None,
         }
     }
     fn chat(&mut self, peer: Peer) -> &mut Chat {
@@ -143,6 +149,50 @@ impl Easy {
         })();
         match result { Ok(t) => self.preview = Some((name, t)), Err(e) => self.status = format!("Предпросмотр: {e}") }
     }
+    #[cfg(target_os = "android")]
+    fn poll_android_files(&mut self) {
+        let Some(p) = self.pending_file.as_ref() else { return; };
+        let path = self.data.join("saf-results").join(format!("{}.json", p.token));
+        if !path.exists() {
+            if p.started.elapsed() > Duration::from_secs(3600) { self.pending_file = None; self.status = "Выбор файла не завершён".into(); }
+            return;
+        }
+        let pending = self.pending_file.take().unwrap();
+        let result = storage::load::<android_files::ResultFile>(&path);
+        let _ = std::fs::remove_file(path);
+        match result {
+            Ok(r) if r.error.is_some() => self.status = r.error.unwrap(),
+            Ok(r) if r.paths.is_empty() => self.status.clear(),
+            Ok(r) => match pending.operation {
+                android_files::Operation::Pick(id) => {
+                    self.status = format!("Выбрано файлов: {}", r.paths.len());
+                    self.send_files(&id, r.paths);
+                }
+                android_files::Operation::Export => self.status = "Файл сохранён".into(),
+            },
+            Err(e) => self.status = format!("Файлы: {e}"),
+        }
+    }
+    #[cfg(target_os = "android")]
+    fn pick_android(&mut self, peer: String) {
+        if self.pending_file.is_some() { self.status = "Дождитесь завершения операции с файлами".into(); return; }
+        if let Some(app) = &self.android_app {
+            match android_files::pick(app, peer) {
+                Ok(p) => { self.pending_file = Some(p); self.status = "Выбор файлов…".into(); }
+                Err(e) => self.status = format!("Выбор файлов: {e}"),
+            }
+        }
+    }
+    #[cfg(target_os = "android")]
+    fn export_android(&mut self, name: &str, path: &std::path::Path) {
+        if self.pending_file.is_some() { self.status = "Дождитесь завершения операции с файлами".into(); return; }
+        if let Some(app) = &self.android_app {
+            match android_files::export(app, name, path) {
+                Ok(p) => { self.pending_file = Some(p); self.status = "Сохранение файла…".into(); }
+                Err(e) => self.status = format!("Сохранение: {e}"),
+            }
+        }
+    }
     fn conversation(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let Some(id) = self.selected.clone() else { ui.centered_and_justified(|ui| { ui.label("Выберите устройство, чтобы начать общение"); }); return; };
         ui.horizontal(|ui| {
@@ -151,8 +201,10 @@ impl Easy {
         });
         ui.separator();
         if self.selected.is_none() { return; }
-        let room = (ui.available_height() - if cfg!(target_os = "android") { 155.0 } else { 115.0 }).max(40.0);
+        let room = (ui.available_height() - 115.0).max(40.0);
         let mut preview_request = None;
+        #[cfg(target_os = "android")]
+        let mut export_request = None;
         #[cfg(not(target_os = "android"))]
         let mut folder_request = None;
         egui::ScrollArea::vertical().id_salt(&id).max_height(room).stick_to_bottom(true).show(ui, |ui| {
@@ -175,6 +227,8 @@ impl Easy {
                                         if matches!(ext.as_str(), "png" | "jpg" | "jpeg") && ui.button("Посмотреть фото").clicked() { preview_request = Some((name.clone(), path.clone())); }
                                         #[cfg(not(target_os = "android"))]
                                         if ui.button("Показать в папке").clicked() { folder_request = path.parent().map(|p| p.to_path_buf()); }
+                                        #[cfg(target_os = "android")]
+                                        if ui.button("Сохранить как…").clicked() { export_request = Some((name.clone(), path.clone())); }
                                     });
                                 }
                             }
@@ -185,6 +239,8 @@ impl Easy {
             }
         });
         if let Some((name, path)) = preview_request { self.preview_image(ui.ctx(), name, path); }
+        #[cfg(target_os = "android")]
+        if let Some((name, path)) = export_request { self.export_android(&name, &path); }
         #[cfg(not(target_os = "android"))]
         if let Some(path) = folder_request { if let Err(e) = open_folder(&path) { self.status = e.to_string(); } }
         #[cfg(not(target_os = "android"))]
@@ -202,7 +258,7 @@ impl Easy {
                 #[cfg(not(target_os = "android"))]
                 if let Some(paths) = rfd::FileDialog::new().pick_files() { self.send_files(&id, paths); }
                 #[cfg(target_os = "android")]
-                { self.status = "Введите доступный приложению путь к файлу ниже".into(); }
+                { self.pick_android(id.clone()); }
             }
             let width = (ui.available_width() - 88.0).max(40.0);
             let input = ui.add_sized([width, 40.0], egui::TextEdit::singleline(&mut self.draft).hint_text("Сообщение"));
@@ -213,16 +269,13 @@ impl Easy {
                 }
             }
         });
-        #[cfg(target_os = "android")]
-        ui.horizontal(|ui| {
-            ui.text_edit_singleline(&mut self.path);
-            if ui.add_enabled(connected, egui::Button::new("Файл")).clicked() && !self.path.is_empty() { self.send_files(&id, vec![PathBuf::from(&self.path)]); }
-        });
     }
 }
 impl eframe::App for Easy {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll();
+        #[cfg(target_os = "android")]
+        self.poll_android_files();
         ctx.request_repaint_after(Duration::from_millis(250));
         let mut safe = ctx.screen_rect();
         #[cfg(target_os = "android")]

@@ -1,0 +1,34 @@
+use jni::{objects::{JObject, JValue}, JavaVM};
+use std::path::PathBuf;
+use winit::platform::android::activity::AndroidApp;
+#[derive(serde::Deserialize)]
+pub struct ResultFile { pub paths: Vec<PathBuf>, pub error: Option<String> }
+pub enum Operation { Pick(String), Export }
+pub struct Pending { pub token: String, pub operation: Operation, pub started: std::time::Instant }
+fn call(app: &AndroidApp, method: &str, values: &[&str]) -> Result<(), String> {
+    (|| -> jni::errors::Result<()> {
+        // AndroidApp owns the global activity reference for the lifetime of the call.
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
+        let mut env = vm.attach_current_thread()?;
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let strings = values.iter().map(|s| env.new_string(*s).map(JObject::from)).collect::<jni::errors::Result<Vec<_>>>()?;
+        let args: Vec<_> = strings.iter().map(JValue::Object).collect();
+        let sig = format!("({})V", "Ljava/lang/String;".repeat(values.len()));
+        let result = env.call_method(&activity, method, sig, &args);
+        if env.exception_check()? { let _ = env.exception_describe(); env.exception_clear()?; }
+        result?;
+        for s in strings { env.delete_local_ref(s)?; }
+        Ok(())
+    })().map_err(|e| e.to_string())
+}
+pub fn pick(app: &AndroidApp, peer: String) -> Result<Pending, String> {
+    let token = uuid::Uuid::new_v4().to_string();
+    call(app, "easyPick", &[&token])?;
+    Ok(Pending { token, operation: Operation::Pick(peer), started: std::time::Instant::now() })
+}
+pub fn export(app: &AndroidApp, name: &str, path: &std::path::Path) -> Result<Pending, String> {
+    let token = uuid::Uuid::new_v4().to_string();
+    let path = path.to_str().ok_or("Invalid path")?;
+    call(app, "easyExport", &[&token, path, name])?;
+    Ok(Pending { token, operation: Operation::Export, started: std::time::Instant::now() })
+}

@@ -1,6 +1,6 @@
 [package]
 name = "easy"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -16,6 +16,7 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.15"
 [target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 eframe = { version = "=0.31.1", default-features = false, features = ["android-native-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 [package.metadata.android]
@@ -27,6 +28,9 @@ min_sdk_version = 23
 target_sdk_version = 34
 [package.metadata.android.application]
 label = "Easy"
+[package.metadata.android.application.activity]
+name = "org.easy.lan.EasyActivity"
+config_changes = "orientation|keyboardHidden|screenSize|screenLayout|uiMode"
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"
 [[package.metadata.android.uses_permission]]
