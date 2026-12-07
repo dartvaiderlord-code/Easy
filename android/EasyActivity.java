@@ -33,7 +33,7 @@ public final class EasyActivity extends Activity {
     static volatile boolean visible;
     private volatile boolean destroyed=false;
     private final java.util.concurrent.ConcurrentLinkedQueue<JSONObject> commands=new java.util.concurrent.ConcurrentLinkedQueue<>();
-    private final java.util.concurrent.ExecutorService thumbnails=java.util.concurrent.Executors.newFixedThreadPool(2);
+    private final java.util.concurrent.ExecutorService thumbnails=new java.util.concurrent.ThreadPoolExecutor(2,2,0L,java.util.concurrent.TimeUnit.MILLISECONDS,new java.util.concurrent.ArrayBlockingQueue<Runnable>(32),new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
     private final android.util.LruCache<String,android.graphics.Bitmap> imageCache=new android.util.LruCache<String,android.graphics.Bitmap>(12*1024*1024){
         @Override protected int sizeOf(String k,android.graphics.Bitmap b){return b.getByteCount();}
     };
@@ -92,7 +92,7 @@ public final class EasyActivity extends Activity {
                 boolean dark=next.optBoolean("dark",true);
                 boolean changed=!composerKey.equals(selected)||dark!=composerDark;
                 if(!composerKey.equals(selected)){
-                    rememberDraft();discardStaged();editorGeneration++;composerKey=selected;search="";
+                    rememberDraft();composer=null;discardStaged();editorGeneration++;composerKey=selected;search="";
                 }
                 composerDark=dark;state=next;
                 String target=localSettings?"settings":next.optBoolean("gallery")?"gallery":selected.isEmpty()?"home":"chat";
@@ -109,6 +109,12 @@ public final class EasyActivity extends Activity {
                 }else if(offer==null)lastOffer="";
             }catch(Exception e){android.util.Log.e("Easy","Native state",e);}
         });
+    }
+    private static final String LOGO="iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAkFBMVEWcmgpjbRMqXQllhx9tlFTK8JL73hCw0Jz////H75Hn8qDTogDQ8qC964Pg5uabrp+Jt2uj0XmTawC964RpfEX95l6z5nzOegC77Iv//38A/wB+l4K863///wDN8pcAAADD7YjU9aO96oL82AH6+vv6xwD5uAC76X78qABtgjLV9aT8mQBNdRDN8pfV9aRSdy2O73PzAAAAMHRSTlP9/f39/Vf8+AGo5v0eW/39/fz9r/39F/0ZAgH9XAH8APz8+/z9/Pz8/P1m/P24vP3FciDsAAAD5UlEQVR42q2XC3eiOhSFExJACfXVsXVeNAaDOtDh//+7OXmSIHTovbNXq11d7i/7nBMwoLdJrUCjf/i/4k+it79o9eBbfQ7wNwWAMl3/ntO7VmHe1mk5ASh/Fed5VVWlX6yKAeEAaTHpmlVRxoB0ZtkPlIaA9NN2UDkAyvP5PxBMFRrwe8r+IYCrl7UDlJ+29wl3RSjAenl6saOk75Mk2bs+AqAslgIETZKu078aULwYwNL+7ZIOIULInXRJ7gaBJmY4sz5NiPFjCMF1J1MN+LV0fWVH93sHFRC/mRYDeAKLI3TvEoxtC2YA1VwA8JNOK+l1AaaErzFguOjOamYUlqU0h4r75I46Au1LsBoiB5kEqxHAbqEz3xGMEJNSMkR6KmACsDTusPfzqQRD4g6xOjtmNSjLJOrUwkZEqPjTAJc+71F9LIriWFvJBAonyk2hf5wHCcISnJ92WXG5FFnthcB7z91AIsDbI4Cio7KHqhGWDJNg9akElk9QcdmAJVSt0zBMI8JDDzRA+Yu6Jtt80HeiGyEliggAWI17cKbgP9YZ2l5CUZZpgDzQis/0wPRvR44XFRdH/ssWGUBzw3y+iWp+0H9d7l37Nk69NCU0Dd7PAtR3B2Fm7xjAFt+NSGZ7AAmmAZUroLbDNwBmdqLdTCpAi/lMDzSgb9zOMQBihsi8/zbfRL2DSR0BNlsjijwAi48AlMWAYIp6hqoCwUf7wALM7V7OALbIBmj7aCc+OYC9BnE9Ddj0jfY3NxYARJDAAsgIkH8xwsz6b69DD0WYwMwgRyPAFkmnRunWHnbV1BjtbSzHUo4BjZF+v93acBvpBNFGEgCwBGlLoEYYGf9r1EOhASvfAzUFaREynsKFIlVAi4cKBGg0hUp00hHk6Grc4FEAMQGAW0Htm4Y3D4A26IBwANtEcye/H70fbj0hYfOFKT8N/NerGHpgAH02BACCu5RBGCMowF5HQtj1xwl4Z6fdRLM3Gvzc2x9K6Bl8zs892kBBfme+Qg0jQN5jjA+th/jFVf+9n1u7eql+RACYo8gpZsoRuVt26PdVlP6qAlxtgjQ6EuT9gbXtzalt29dDv6uqUfnKfxVPbz/VIWt8lIBCgKHE2OsBvtD4Q/vEVTNO9pg3Ps3sqWqHUk93oop3jzWrGvLSHTQfj7Eiz/c5DCr4JgOr30K+BeaoG9ntlRp/kcf1uwQnd9gOI/CPNIwAVD0Px/1iCWA0gip/GR44ymoBQcTbULyEjzzlcoDNb/3+oat8X1qEyi+q59P4se+UFtVSifzpZeLB85Sm717r9zX8wHugZ6unwf5vH30Dffv2PwGf0B+/odjw5gdBHgAAAABJRU5ErkJggg==";
+    private android.graphics.Bitmap logo;
+    private View brandLogo(){
+        if(logo==null){byte[] bytes=android.util.Base64.decode(LOGO,android.util.Base64.DEFAULT);logo=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length);}
+        ImageView mark=new ImageView(this);mark.setImageBitmap(logo);mark.setScaleType(ImageView.ScaleType.FIT_CENTER);mark.setContentDescription("Easy");return mark;
     }
     private int bg(){return composerDark?0xff272a28:0xfff8f7f3;}
     private int surface(){return composerDark?0xff3d453e:0xffeee9dd;}
@@ -142,9 +148,11 @@ public final class EasyActivity extends Activity {
         final String kind;final android.graphics.Paint p=new android.graphics.Paint(3);
         Glyph(String k){super(EasyActivity.this);kind=k;setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(composerDark?0x33ffffff:0x22000000),null,rounded(0xffffffff,24)));}
         @Override protected void onDraw(android.graphics.Canvas c){
-            super.onDraw(c);c.save();c.translate(getWidth()/2f,getHeight()/2f);c.scale(dp(1),dp(1));
+            super.onDraw(c);c.save();c.translate(getWidth()/2f,getHeight()/2f);float density=getResources().getDisplayMetrics().density;c.scale(density,density);
             p.setColor(fg());p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(1.9f);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
             switch(kind){
+                case "phone":c.drawRoundRect(-6,-11,6,11,2,2,p);c.drawLine(-2,8,2,8,p);break;
+                case "computer":c.drawRoundRect(-11,-9,11,5,2,2,p);c.drawLine(0,5,0,10,p);c.drawLine(-6,10,6,10,p);break;
                 case "back":c.drawLine(4,-9,-5,0,p);c.drawLine(-5,0,4,9,p);break;
                 case "search":c.drawCircle(-2,-2,7,p);c.drawLine(3,3,10,10,p);break;
                 case "folder":{android.graphics.Path a=new android.graphics.Path();a.moveTo(-11,8);a.lineTo(-11,-8);a.lineTo(-3,-8);a.lineTo(0,-5);a.lineTo(11,-5);a.lineTo(11,8);a.close();c.drawPath(a,p);break;}
@@ -156,6 +164,7 @@ public final class EasyActivity extends Activity {
             }c.restore();
         }
     }
+    private View deviceAvatar(String name){String n=name.toLowerCase(java.util.Locale.ROOT);View v=new Glyph(n.contains("android")||n.contains("phone")||n.contains("телефон")?"phone":"computer");v.setBackground(rounded(outgoing(),25));return v;}
     private void rememberDraft(){if(composer!=null&&!composerKey.isEmpty())drafts.put(composerKey,composer.getText().toString());}
     private void closeComposer(){
         View focus=getCurrentFocus();if(focus!=null){android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);imm.hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}
@@ -171,12 +180,12 @@ public final class EasyActivity extends Activity {
         if("settings".equals(screen)){addIcon(header,"back","Назад",()->{localSettings=false;buildScreen();});header.addView(heading("Настройки"),new LinearLayout.LayoutParams(0,-2,1));buildSettings();return;}
         if("gallery".equals(screen)){addIcon(header,"back","Назад",()->action("gallery","value",false));header.addView(heading("Файлы"),new LinearLayout.LayoutParams(0,-2,1));}
         else if("home".equals(screen)){
-            TextView mark=heading("E");mark.setGravity(Gravity.CENTER);mark.setTextColor(accent());mark.setBackground(rounded(outgoing(),13));header.addView(mark,new LinearLayout.LayoutParams(dp(38),dp(38)));
+            header.addView(brandLogo(),new LinearLayout.LayoutParams(dp(38),dp(38)));
             title=heading("Easy");title.setTextColor(accent());title.setPadding(dp(9),0,0,0);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
             addIcon(header,"search","Поиск",()->searchDialog());addIcon(header,"folder","Файлы",()->action("gallery","value",true));addIcon(header,"settings","Настройки",()->{localSettings=true;buildScreen();});
         }else{
             addIcon(header,"back","Назад",()->{rememberDraft();closeComposer();action("back");});
-            TextView avatar=label("◉",23,outgoingInk());avatar.setGravity(Gravity.CENTER);avatar.setBackground(rounded(outgoing(),24));header.addView(avatar,new LinearLayout.LayoutParams(dp(40),dp(40)));
+            header.addView(deviceAvatar(state.optString("name")),new LinearLayout.LayoutParams(dp(40),dp(40)));
             LinearLayout info=column();info.setPadding(dp(10),0,0,0);title=heading(state.optString("name"));title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);subtitle=label(state.optBoolean("online")?"●  В сети":"●  Не в сети",12,state.optBoolean("online")?accent():muted());info.addView(title);info.addView(subtitle);header.addView(info,new LinearLayout.LayoutParams(0,-2,1));addIcon(header,"more","Меню чата",()->chatMenu());
         }
         list=new ListView(this);list.setDivider(null);list.setDividerHeight(0);list.setCacheColorHint(Color.TRANSPARENT);list.setClipToPadding(false);list.setPadding(dp(9),dp(3),dp(9),dp(4));list.setVerticalScrollBarEnabled(false);list.setItemsCanFocus(true);list.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
@@ -219,6 +228,7 @@ public final class EasyActivity extends Activity {
         LinearLayout input=horizontal();input.setGravity(Gravity.BOTTOM);input.setPadding(dp(3),dp(3),dp(3),dp(5));box.addView(input,new LinearLayout.LayoutParams(-1,-2));
         addIcon(input,"plus","Прикрепить файл",()->{rememberDraft();closeComposer();action("pick","peer",composerKey);});
         composer=new ImageEditText();composer.setTextSize(17);composer.setTextColor(fg());composer.setHintTextColor(muted());composer.setHint("Сообщение");composer.setBackground(rounded(surface(),22));composer.setPadding(dp(13),dp(10),dp(13),dp(10));composer.setMinHeight(dp(44));composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);composer.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});composer.setText(drafts.getOrDefault(composerKey,""));composer.setSelection(composer.length());
+        composer.setOnFocusChangeListener((v,focus)->{if(focus&&list!=null&&rows!=null&&list.getLastVisiblePosition()>=rows.getCount()-2){list.postDelayed(()->{if(list!=null&&rows!=null&&composer!=null&&composer.hasFocus())list.setSelection(Math.max(0,rows.getCount()-1));},250);}});
         input.addView(composer,new LinearLayout.LayoutParams(0,-2,1));
         addIcon(input,"mic","Голосовое сообщение",()->{closeComposer();action("voice","peer",composerKey);});
         addIcon(input,"send","Отправить",()->submit());
@@ -245,6 +255,7 @@ public final class EasyActivity extends Activity {
         }
         if(data.isEmpty())try{data.add(new JSONObject().put("empty","home".equals(screen)?"Поиск устройств…":"gallery".equals(screen)?"Нет файлов":"Начните диалог"));}catch(Exception ignored){}
         String fingerprint=data.toString();if(fingerprint.equals(rows.fingerprint))return;
+        if("chat".equals(screen)&&list.findFocus() instanceof TextView){TextView focused=(TextView)list.findFocus();if(focused.hasSelection()){list.postDelayed(()->{if(!destroyed)refreshRows();},500);return;}}
         int first=list.getFirstVisiblePosition(),top=list.getChildCount()>0?list.getChildAt(0).getTop():0;String anchor=first<rows.items.size()?rowKey(rows.items.get(first)):"";
         boolean atEnd=rows.items.isEmpty()||list.getLastVisiblePosition()>=rows.items.size()-1;
         rows.items=data;rows.fingerprint=fingerprint;rows.notifyDataSetChanged();
@@ -269,7 +280,7 @@ public final class EasyActivity extends Activity {
     private View olderRow(){TextView v=label("Загрузить предыдущие сообщения",14,accent());v.setPadding(dp(12),dp(15),dp(12),dp(15));v.setGravity(Gravity.CENTER);v.setOnClickListener(x->action("older"));return v;}
     private View deviceRow(JSONObject data){
         LinearLayout outer=column();outer.setPadding(0,dp(4),0,dp(4));LinearLayout row=horizontal();row.setPadding(dp(12),dp(10),dp(12),dp(10));row.setBackground(rounded(surface(),16));outer.addView(row,new LinearLayout.LayoutParams(-1,-2));
-        TextView av=label("◉",24,outgoingInk());av.setGravity(Gravity.CENTER);av.setBackground(rounded(outgoing(),25));row.addView(av,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        row.addView(deviceAvatar(data.optString("name")),new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout text=column();text.setPadding(dp(12),0,0,0);TextView name=heading(data.optString("name"));name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);text.addView(name);text.addView(label(data.optBoolean("online")?"●  В сети":"●  Не в сети",12,data.optBoolean("online")?accent():muted()));
         String last=data.optString("last");if(!last.isEmpty()){TextView preview=label(last,14,muted());preview.setSingleLine();preview.setEllipsize(android.text.TextUtils.TruncateAt.END);text.addView(preview);}row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
         row.setContentDescription("Чат "+data.optString("name"));row.setOnClickListener(v->{search="";action("open","peer",data.optString("id"));});row.setOnLongClickListener(v->{confirm("Удалить локальную историю чата?",()->action("delete_chat","peer",data.optString("id")));return true;});
@@ -288,7 +299,7 @@ public final class EasyActivity extends Activity {
         boolean mine=data.optBoolean("mine"),photo="photo".equals(content.optString("kind")),video="video".equals(content.optString("kind")),text="text".equals(content.optString("kind"));
         LinearLayout outer=column();outer.setGravity(gallery?Gravity.LEFT:mine?Gravity.RIGHT:Gravity.LEFT);outer.setPadding(0,dp(3),0,dp(3));
         int max=Math.max(dp(120),Math.min(dp(420),getResources().getDisplayMetrics().widthPixels*78/100));
-        LinearLayout bubble=column();bubble.setPadding(dp(9),dp(7),dp(9),dp(5));if(!photo&&!video)bubble.setBackground(rounded(mine?outgoing():surface(),15));
+        LinearLayout bubble=new LinearLayout(this){@Override protected void onMeasure(int w,int h){super.onMeasure(View.MeasureSpec.makeMeasureSpec(Math.min(View.MeasureSpec.getSize(w),max),View.MeasureSpec.AT_MOST),h);}};bubble.setOrientation(LinearLayout.VERTICAL);bubble.setPadding(dp(9),dp(7),dp(9),dp(5));if(!photo&&!video)bubble.setBackground(rounded(mine?outgoing():surface(),15));
         outer.addView(bubble,new LinearLayout.LayoutParams(-2,-2));
         int ink=mine?outgoingInk():fg();
         if(text){
@@ -299,18 +310,19 @@ public final class EasyActivity extends Activity {
                 @Override public void onDestroyActionMode(ActionMode mode){}
             });bubble.addView(message);
         }else if(photo||video){
-            ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setAdjustViewBounds(true);image.setMaxWidth(max);image.setMaxHeight(dp(270));image.setMinimumHeight(dp(72));bubble.addView(image,new LinearLayout.LayoutParams(max,dp(180)));
-            loadMedia(image,content.optString("path"),video,max);
+            ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setAdjustViewBounds(true);image.setMaxWidth(max);image.setMaxHeight(dp(270));image.setMinimumHeight(dp(72));bubble.addView(image,new LinearLayout.LayoutParams(max-dp(18),dp(180)));
+            loadMedia(image,content.optString("path"),video,max-dp(18));
             image.setContentDescription(content.optString("name"));image.setOnClickListener(v->messageAction("open_file",data));image.setOnLongClickListener(v->{messageMenu(data,v);return true;});
         }else{
             TextView file=label(("audio".equals(content.optString("kind"))?"♫  ":"▤  ")+content.optString("name"),16,ink);file.setMaxWidth(max-dp(18));file.setOnClickListener(v->messageAction("open_file",data));file.setOnLongClickListener(v->{messageMenu(data,v);return true;});bubble.addView(file);
             bubble.addView(label(String.format(java.util.Locale.ROOT,"%.2f МБ",content.optLong("len")/1000000.0),12,ink));
         }
+        if(data.has("progress")&&!data.isNull("progress")){ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setProgress(data.optInt("progress"));progress.setProgressTintList(ColorStateList.valueOf(accent()));bubble.addView(progress,new LinearLayout.LayoutParams(max-dp(18),dp(4)));}
         if(!data.isNull("error")){TextView error=label(data.optString("error"),12,muted());error.setMaxWidth(max-dp(18));bubble.addView(error);}
         LinearLayout meta=horizontal();meta.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
         String time=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(new java.util.Date(data.optLong("time")*1000L));
-        TextView stamp=label(time+(mine?(data.optBoolean("pending")?"  ◷":"  ✓✓"):""),11,photo||video?muted():ink);stamp.setGravity(Gravity.RIGHT);meta.addView(stamp,new LinearLayout.LayoutParams(0,-2,1));
-        TextView more=label("⋮",17,photo||video?muted():ink);more.setGravity(Gravity.CENTER);more.setContentDescription("Действия с сообщением");meta.addView(more,new LinearLayout.LayoutParams(dp(28),dp(24)));more.setOnClickListener(v->messageMenu(data,v));bubble.addView(meta,new LinearLayout.LayoutParams(-1,-2));
+        TextView stamp=label(time+(mine?(data.optBoolean("pending")?"  ◷":"  ✓✓"):""),11,photo||video?muted():ink);stamp.setGravity(Gravity.RIGHT);meta.addView(stamp,new LinearLayout.LayoutParams(-2,-2));
+        TextView more=label("⋮",17,photo||video?muted():ink);more.setGravity(Gravity.CENTER);more.setContentDescription("Действия с сообщением");meta.addView(more,new LinearLayout.LayoutParams(dp(28),dp(24)));more.setOnClickListener(v->messageMenu(data,v));LinearLayout.LayoutParams metaParams=new LinearLayout.LayoutParams(-2,-2);metaParams.gravity=Gravity.RIGHT;bubble.addView(meta,metaParams);
         return outer;
     }
     private void loadMedia(ImageView image,String path,boolean video,int width){

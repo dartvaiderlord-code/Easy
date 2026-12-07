@@ -16,6 +16,7 @@ def tap(n):
 tap(find(lambda n:n.get("content-desc")=="Чат Easy CI" or n.get("text")=="Easy CI"))
 msg=find(lambda n:n.get("text")=="Smoke test")
 assert msg.get("class")=="android.widget.TextView",msg.attrib
+assert msg.get("long-clickable")=="true",msg.attrib
 editor=find(lambda n:n.get("class")=="android.widget.EditText")
 tap(editor)
 adb("shell","input","text","EasyCI")
