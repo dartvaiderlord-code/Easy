@@ -1,6 +1,6 @@
 [package]
 name = "easy"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -16,6 +16,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 uuid = { version = "1", features = ["v4"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.15"
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 tray-icon = "=0.19.2"
 [target.'cfg(target_os = "android")'.dependencies]

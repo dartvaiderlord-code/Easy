@@ -80,7 +80,7 @@ fn safe_name(s: &str) -> bool {
     !s.ends_with('.') && !s.ends_with(' ') &&
     !s.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
 }
-fn copy_stream(mut r: impl Read, mut w: impl Write, len: u64, limit: u32,
+pub(crate) fn copy_stream(mut r: impl Read, mut w: impl Write, len: u64, limit: u32,
     mut progress: impl FnMut(u64, f64)) -> io::Result<()> {
     let buffer_size = if limit == 0 { 1024 * 1024 } else { (u64::from(limit) * 1_000_000 / 8 / 20).clamp(8 * 1024, BLOCK as u64) as usize };
     let mut buf = vec![0u8; buffer_size.min(len.max(1) as usize)];
@@ -398,7 +398,7 @@ fn send_resumable_inner(who: &Identity, peer: &Peer, id: &str, path: &Path, name
         if offset>len { return Ok(Outcome::Paused("Некорректная позиция докачки".into())); }
         file.seek(SeekFrom::Start(offset))?;
         emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset,total:len,mbps:0.0});
-        copy_stream(&mut file,&mut s,len-offset,limit,|done,mbps|emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset+done,total:len,mbps}))?;
+        crate::zero_copy::send(&mut file,&mut s,len-offset,limit,|done,mbps|emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset+done,total:len,mbps}))?;
         s.read_exact(&mut status)?;
         match status[0] {
             1 => Ok(Outcome::Done),
@@ -416,7 +416,7 @@ fn connect(peer: &Peer) -> io::Result<TcpStream> {
     Ok(s)
 }
 fn send_one(who: &Identity, peer: &Peer, path: PathBuf, limit: u32, tx: &SyncSender<Event>) -> io::Result<()> {
-    let f = File::open(&path)?;
+    let mut f = File::open(&path)?;
     let meta = f.metadata()?;
     let len = meta.len();
     let name = path.file_name().and_then(|v| v.to_str()).ok_or_else(|| invalid("Invalid file name"))?.to_owned();
@@ -424,7 +424,7 @@ fn send_one(who: &Identity, peer: &Peer, path: PathBuf, limit: u32, tx: &SyncSen
     let mut s = connect(peer)?;
     send_header(&mut s, who.clone(), Body::File { name: name.clone(), len })?;
     ack(&mut s)?;
-    copy_stream(f, &mut s, len, limit, |done, mbps| emit(tx, Event::Progress { peer: peer.who.id.clone(), done, total: len, mbps }))?;
+    crate::zero_copy::send(&mut f, &mut s, len, limit, |done, mbps| emit(tx, Event::Progress { peer: peer.who.id.clone(), done, total: len, mbps }))?;
     ack(&mut s)?;
     let _ = tx.send(Event::Attachment { peer: peer.clone(), name, path, len, mine: true });
     Ok(())

@@ -2,6 +2,7 @@ mod net;
 mod storage;
 mod groups;
 mod transfer;
+mod zero_copy;
 mod media;
 #[cfg(target_os = "windows")]
 mod windows_media;
