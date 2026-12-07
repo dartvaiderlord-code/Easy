@@ -119,7 +119,7 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
             let temp = dir.join(format!("{}.part", id));
             let dest = dir.join(format!("{}_{}", id, name));
             let f = OpenOptions::new().write(true).create_new(true).open(&temp)?;
-            let result = (|| {
+            let result: io::Result<()> = (|| {
                 s.write_all(&[1])?;
                 copy_stream(&mut s, f, len, 0, |done, mbps| emit(tx, Event::Progress { peer: peer.who.id.clone(), done, total: len, mbps }))?;
                 fs::rename(&temp, &dest)?;
