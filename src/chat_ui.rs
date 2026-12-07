@@ -245,13 +245,13 @@ impl Kinetic {
     }
 }
 
-#[cfg(target_os="android")]
+#[cfg(any(target_os="android",test))]
 #[derive(Clone,Default)]
 pub struct InlineSelection{
     pub message:usize,pub text:String,pub start:usize,pub end:usize,
     pub anchor:Option<Pos2>,pub handles:Option<(Pos2,Pos2)>,pub dragging:Option<bool>,
 }
-#[cfg(target_os="android")]
+#[cfg(any(target_os="android",test))]
 impl InlineSelection{
     pub fn word(text:&str,index:usize,at:usize)->Self{
         let chars:Vec<char>=text.chars().collect();
@@ -310,5 +310,22 @@ impl InlineSelection{
         self.handles=Some((a.left_bottom(),b.left_bottom()));
         self.anchor=Some(egui::pos2((a.left()+b.left())/2.0,a.top().min(b.top())));
         let _=range;
+    }
+}
+
+#[cfg(test)]
+mod inline_selection_tests{
+    use super::InlineSelection;
+    #[test] fn selects_cyrillic_word_by_character_index(){
+        let s=InlineSelection::word("Привет, мир!",3,2);
+        assert_eq!(s.message,3);
+        assert_eq!(s.selected_text(),"Привет");
+    }
+    #[test] fn selection_handles_can_cross_and_keep_unicode(){
+        let mut s=InlineSelection::word("а😀б привет",0,5);
+        s.start=3;s.end=1;
+        assert_eq!(s.selected_text(),"😀б");
+        s.start=0;s.end=s.text.chars().count();
+        assert_eq!(s.selected_text(),s.text);
     }
 }

@@ -397,7 +397,7 @@ public final class EasyActivity extends NativeActivity {
         }
         attachmentScroll.setVisibility(n>0?android.view.View.VISIBLE:android.view.View.GONE);
         int h=dp(52+(n>0?94:0));
-        if(composerPopup!=null&&composerPopup.isShowing()&&composerPopup.getHeight()!=h){composerPopup.setHeight(h);composerPopup.update();composerPopup.getContentView().post(()->updateSafeArea());}
+        if(composerPopup!=null&&composerPopup.isShowing()&&composerPopup.getHeight()!=h){composerPopup.update(-1,h);composerPopup.getContentView().post(()->updateSafeArea());}
     }
     private boolean stageImage(Uri uri,Runnable release){
         if(uri==null||!"content".equals(uri.getScheme())||stagedImages.size()+importing>=8)return false;

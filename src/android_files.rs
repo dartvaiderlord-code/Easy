@@ -78,6 +78,5 @@ pub fn composer_submit(app:&AndroidApp,key:&str)->Result<(),String>{call(app,"ea
 
 pub fn copy_text(app:&AndroidApp,text:&str)->Result<(),String>{call(app,"easyCopyText",&[text])}
 
-pub fn select_text(app:&AndroidApp,text:&str)->Result<(),String>{call(app,"easySelectText",&[text])}
 
 pub fn stage_files(app:&AndroidApp,key:&str,paths:&[PathBuf])->Result<(),String>{let json=serde_json::to_string(paths).map_err(|e|e.to_string())?;call(app,"easyStageFiles",&[key,&json])}
