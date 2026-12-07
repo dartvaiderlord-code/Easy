@@ -1,0 +1,36 @@
+[package]
+name = "easy"
+version = "0.1.0"
+edition = "2021"
+[lib]
+crate-type = ["rlib", "cdylib"]
+[[bin]]
+name = "easy"
+path = "src/main.rs"
+[dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = "0.15"
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["android-native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+[package.metadata.android]
+package = "org.easy.lan"
+apk_name = "Easy"
+build_targets = ["aarch64-linux-android"]
+[package.metadata.android.sdk]
+min_sdk_version = 23
+target_sdk_version = 34
+[package.metadata.android.application]
+label = "Easy"
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+[[package.metadata.android.uses_permission]]
+name = "android.permission.ACCESS_NETWORK_STATE"
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

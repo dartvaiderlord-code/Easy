@@ -1,0 +1,232 @@
+//! Experimental LAN protocol v1. Plain TCP, not authenticated.
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    path::{Path, PathBuf},
+    sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc::{self, SyncSender}, Arc},
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+const PORT: u16 = 45871;
+const MAGIC: &str = "easy-lan-v1";
+const HEADER_MAX: usize = 64 * 1024;
+const FILE_MAX: u64 = 64 * 1024 * 1024 * 1024;
+const TEXT_MAX: usize = 32 * 1024;
+const BLOCK: usize = 256 * 1024;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Identity { pub id: String, pub name: String }
+#[derive(Clone, Debug)]
+pub struct Peer { pub who: Identity, pub addr: IpAddr }
+#[derive(Serialize, Deserialize)]
+struct Beacon { magic: String, who: Identity }
+#[derive(Serialize, Deserialize)]
+struct Header { magic: String, who: Identity, body: Body }
+#[derive(Serialize, Deserialize)]
+enum Body { Text(String), File { name: String, len: u64 } }
+pub enum Event {
+    Seen(Peer),
+    Message(Peer, String, bool),
+    Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> },
+    Progress { peer: String, done: u64, total: u64, mbps: f64 },
+    Error(String),
+}
+pub struct Network { stop: Arc<AtomicBool>, pub who: Identity, tx: SyncSender<Event> }
+impl Drop for Network { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); } }
+fn invalid(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, s) }
+fn valid(w: &Identity) -> bool { Uuid::parse_str(&w.id).is_ok() && !w.name.is_empty() && w.name.len() <= 128 }
+fn emit(tx: &SyncSender<Event>, e: Event) { let _ = tx.try_send(e); }
+fn report(tx: &SyncSender<Event>, e: io::Error) { emit(tx, Event::Error(e.to_string())); }
+pub fn identity(dir: &Path) -> Identity {
+    let path = dir.join("identity.json");
+    if let Ok(b) = fs::read(&path) {
+        if let Ok(w) = serde_json::from_slice::<Identity>(&b) { if valid(&w) { return w; } }
+    }
+    let id = Uuid::new_v4().to_string();
+    let prefix = if cfg!(target_os = "android") { "Android" } else { "PC" };
+    let who = Identity { name: format!("{} · {}", prefix, &id[..4]), id };
+    if let Ok(b) = serde_json::to_vec(&who) { let _ = fs::write(path, b); }
+    who
+}
+fn send_header(s: &mut TcpStream, who: Identity, body: Body) -> io::Result<()> {
+    let b = serde_json::to_vec(&Header { magic: MAGIC.into(), who, body }).map_err(io::Error::other)?;
+    if b.len() > HEADER_MAX { return Err(invalid("Header too large")); }
+    s.write_all(&(b.len() as u32).to_be_bytes())?;
+    s.write_all(&b)
+}
+fn read_header(s: &mut TcpStream) -> io::Result<Header> {
+    let mut n = [0; 4]; s.read_exact(&mut n)?;
+    let n = u32::from_be_bytes(n) as usize;
+    if n == 0 || n > HEADER_MAX { return Err(invalid("Invalid header size")); }
+    let mut b = vec![0; n]; s.read_exact(&mut b)?;
+    let h: Header = serde_json::from_slice(&b).map_err(io::Error::other)?;
+    if h.magic != MAGIC || !valid(&h.who) { return Err(invalid("Invalid peer")); }
+    Ok(h)
+}
+fn ack(s: &mut TcpStream) -> io::Result<()> {
+    let mut b = [0]; s.read_exact(&mut b)?;
+    if b[0] == 1 { Ok(()) } else { Err(invalid("Transfer rejected")) }
+}
+fn safe_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 180 && s != "." && s != ".." &&
+    !s.ends_with('.') && !s.ends_with(' ') &&
+    !s.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+}
+fn copy_stream(mut r: impl Read, mut w: impl Write, len: u64, limit: u32,
+    mut progress: impl FnMut(u64, f64)) -> io::Result<()> {
+    let mut buf = vec![0u8; BLOCK];
+    let start = Instant::now(); let mut last = start; let mut done = 0u64;
+    let rate = u64::from(limit) * 1_000_000 / 8;
+    while done < len {
+        let n = ((len - done).min(BLOCK as u64)) as usize;
+        r.read_exact(&mut buf[..n])?;
+        w.write_all(&buf[..n])?;
+        done += n as u64;
+        if rate > 0 {
+            let target = Duration::from_secs_f64(done as f64 / rate as f64);
+            if let Some(wait) = target.checked_sub(start.elapsed()) { thread::sleep(wait); }
+        }
+        if last.elapsed() >= Duration::from_millis(250) || done == len {
+            progress(done, done as f64 * 8.0 / 1e6 / start.elapsed().as_secs_f64().max(0.001));
+            last = Instant::now();
+        }
+    }
+    w.flush()
+}
+fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, own: &str) -> io::Result<()> {
+    s.set_read_timeout(Some(Duration::from_secs(30)))?;
+    s.set_write_timeout(Some(Duration::from_secs(30)))?;
+    let h = read_header(&mut s)?;
+    if h.who.id == own { return Err(invalid("Self connection")); }
+    let peer = Peer { who: h.who, addr };
+    match h.body {
+        Body::Text(text) => {
+            if text.len() > TEXT_MAX { return Err(invalid("Message too long")); }
+            tx.try_send(Event::Message(peer, text, false)).map_err(|_| invalid("Receiver busy"))?;
+            s.write_all(&[1])?;
+        }
+        Body::File { name, len } => {
+            if !safe_name(&name) || len > FILE_MAX { return Err(invalid("Invalid file metadata")); }
+            let (reply, rx) = mpsc::sync_channel(1);
+            tx.try_send(Event::Offer { peer: peer.clone(), name: name.clone(), len, reply }).map_err(|_| invalid("Receiver busy"))?;
+            if !rx.recv_timeout(Duration::from_secs(90)).unwrap_or(false) {
+                s.write_all(&[0])?; return Ok(());
+            }
+            fs::create_dir_all(dir)?;
+            let id = Uuid::new_v4();
+            let temp = dir.join(format!("{}.part", id));
+            let dest = dir.join(format!("{}_{}", id, name));
+            let f = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+            let result = (|| {
+                s.write_all(&[1])?;
+                copy_stream(&mut s, f, len, 0, |done, mbps| emit(tx, Event::Progress { peer: peer.who.id.clone(), done, total: len, mbps }))?;
+                fs::rename(&temp, &dest)?;
+                s.write_all(&[1])?;
+                emit(tx, Event::Message(peer, format!("File saved: {}", dest.display()), false));
+                Ok(())
+            })();
+            if result.is_err() { let _ = fs::remove_file(&temp); }
+            result?;
+        }
+    }
+    Ok(())
+}
+impl Network {
+    pub fn start(who: Identity, dir: PathBuf, tx: SyncSender<Event>) -> io::Result<Self> {
+        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
+        udp.set_broadcast(true)?;
+        udp.set_read_timeout(Some(Duration::from_millis(500)))?;
+        let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
+        tcp.set_nonblocking(true)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (st, t, w) = (stop.clone(), tx.clone(), who.clone());
+        thread::spawn(move || {
+            let packet = serde_json::to_vec(&Beacon { magic: MAGIC.into(), who: w.clone() }).unwrap();
+            let mut last: Option<Instant> = None; let mut buf = [0u8; 1024];
+            while !st.load(Ordering::Relaxed) {
+                if last.map_or(true, |v| v.elapsed() >= Duration::from_secs(3)) {
+                    let _ = udp.send_to(&packet, (Ipv4Addr::BROADCAST, PORT)); last = Some(Instant::now());
+                }
+                if let Ok((n, addr)) = udp.recv_from(&mut buf) {
+                    if let Ok(b) = serde_json::from_slice::<Beacon>(&buf[..n]) {
+                        if b.magic == MAGIC && valid(&b.who) && b.who.id != w.id {
+                            emit(&t, Event::Seen(Peer { who: b.who, addr: addr.ip() }));
+                        }
+                    }
+                }
+            }
+        });
+        let (st, t, own) = (stop.clone(), tx.clone(), who.id.clone());
+        thread::spawn(move || {
+            let active = Arc::new(AtomicUsize::new(0));
+            while !st.load(Ordering::Relaxed) {
+                match tcp.accept() {
+                    Ok((s, addr)) => {
+                        if active.load(Ordering::Relaxed) >= 8 { continue; }
+                        active.fetch_add(1, Ordering::Relaxed);
+                        let (t, dir, own, a) = (t.clone(), dir.clone(), own.clone(), active.clone());
+                        thread::spawn(move || {
+                            if let Err(e) = incoming(s, addr.ip(), &t, &dir, &own) { report(&t, e); }
+                            a.fetch_sub(1, Ordering::Relaxed);
+                        });
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(50)),
+                    Err(e) => { report(&t, e); break; }
+                }
+            }
+        });
+        Ok(Self { stop, who, tx })
+    }
+    pub fn send(&self, peer: Peer, text: Option<String>, file: Option<PathBuf>, limit: u32) {
+        let (who, tx) = (self.who.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let result = (|| -> io::Result<()> {
+                let mut s = TcpStream::connect_timeout(&SocketAddr::new(peer.addr, PORT), Duration::from_secs(5))?;
+                s.set_nodelay(true)?;
+                s.set_read_timeout(Some(Duration::from_secs(100)))?;
+                s.set_write_timeout(Some(Duration::from_secs(30)))?;
+                if let Some(text) = text {
+                    if text.len() > TEXT_MAX { return Err(invalid("Message too long")); }
+                    send_header(&mut s, who, Body::Text(text.clone()))?;
+                    ack(&mut s)?; emit(&tx, Event::Message(peer, text, true));
+                } else if let Some(path) = file {
+                    let f = File::open(&path)?;
+                    let meta = f.metadata()?;
+                    let len = meta.len();
+                    let name = path.file_name().and_then(|v| v.to_str()).ok_or_else(|| invalid("Invalid file name"))?.to_owned();
+                    if !meta.is_file() || !safe_name(&name) || len > FILE_MAX { return Err(invalid("Unsupported file")); }
+                    send_header(&mut s, who, Body::File { name: name.clone(), len })?;
+                    ack(&mut s)?;
+                    copy_stream(f, &mut s, len, limit, |done, mbps| emit(&tx, Event::Progress { peer: peer.who.id.clone(), done, total: len, mbps }))?;
+                    ack(&mut s)?;
+                    emit(&tx, Event::Message(peer, format!("File sent: {}", name), true));
+                }
+                Ok(())
+            })();
+            if let Err(e) = result { report(&tx, e); }
+        });
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn exact_copy() {
+        let data = vec![42; BLOCK * 3 + 17]; let mut out = Vec::new();
+        copy_stream(&data[..], &mut out, data.len() as u64, 0, |_,_|{}).unwrap();
+        assert_eq!(data, out);
+    }
+    #[test] fn rejects_truncated_data() {
+        assert!(copy_stream(&[1u8][..], Vec::new(), 2, 0, |_,_|{}).is_err());
+    }
+    #[test] fn filenames() {
+        assert!(safe_name("photo.png"));
+        for bad in ["../x", "..", "a/b", "a\\b", "C:x", "x.", "x\n"] { assert!(!safe_name(bad)); }
+    }
+    #[test] fn rate_limit() {
+        let start = Instant::now();
+        copy_stream(&vec![0u8; 125_000][..], Vec::new(), 125_000, 1, |_,_|{}).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(990));
+    }
+}
