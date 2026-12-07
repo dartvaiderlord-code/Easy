@@ -1088,10 +1088,10 @@ impl Easy {
         let chat_width=(ui.available_width()-4.0).max(1.0);
         #[cfg(target_os="android")]
         let reveal=std::mem::take(&mut self.composer_reveal);
-        let mut preview_request = None;
-        let mut play_request = None;
+        let mut preview_request:Option<(String,PathBuf)> = None;
+        let mut play_request:Option<(String,PathBuf)> = None;
         let mut file_request:Option<(String,PathBuf)>=None;
-        let mut retry_file = None;
+        let mut retry_file:Option<String> = None;
         #[cfg(not(target_os="android"))]
         let mut clicked_message=false;
         #[cfg(target_os="android")]

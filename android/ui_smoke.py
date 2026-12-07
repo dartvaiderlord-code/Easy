@@ -19,7 +19,13 @@ msg=find(lambda n:n.get("text")=="Smoke test" and n.get("class")=="android.widge
 assert msg.get("class")=="android.widget.TextView",msg.attrib
 tap(msg)
 find(lambda n:n.get("content-desc")=="Копировать выбранное")
-tap(find(lambda n:n.get("content-desc")=="Снять выделение"))
+tap(find(lambda n:n.get("text","").startswith("A longer message") and n.get("class")=="android.widget.TextView"))
+find(lambda n:n.get("content-desc")=="Выбрано 2")
+# Messages in this fixture are incoming; tap the blank right side of the list.
+list_node=find(lambda n:n.get("class")=="android.widget.ListView")
+a,b,A,B=bounds(list_node)
+adb("shell","input","tap",str(A-8),str((b+B)//2))
+find(lambda n:n.get("content-desc")=="Файлы чата")
 # Tap the device avatar and choose a tablet override.
 tap(find(lambda n:n.get("content-desc")=="Изменить иконку Easy CI"))
 tap(find(lambda n:n.get("text")=="Планшет"))

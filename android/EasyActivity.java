@@ -51,6 +51,8 @@ public final class EasyActivity extends Activity {
     private LinearLayout pickHeader;
     private ActionMode textSelectionMode;
     private float touchX,touchY;private long touchStart;private boolean blankDown;
+    private long pickRevision=0,downRevision=0;
+    private JSONObject touchItem;
     private boolean galleryTiles=true;
     private String filePeer(){String p=state.optString("gallery_peer","");return "null".equals(p)?"":p;}
     private final ArrayList<String> stagedImages=new ArrayList<>();
@@ -213,10 +215,10 @@ public final class EasyActivity extends Activity {
         }
     }
     private boolean containsScreen(View view,int x,int y){int[] p=new int[2];view.getLocationOnScreen(p);return view.isShown()&&x>=p[0]&&x<p[0]+view.getWidth()&&y>=p[1]&&y<p[1]+view.getHeight();}
-    private boolean hitPick(View view,int x,int y){
-        if(view instanceof PickBox)return containsScreen(view,x,y);
-        if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++)if(hitPick(group.getChildAt(i),x,y))return true;}
-        return false;
+    private PickBox hitPick(View view,int x,int y){
+        if(view instanceof PickBox)return containsScreen(view,x,y)?(PickBox)view:null;
+        if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++){PickBox hit=hitPick(group.getChildAt(i),x,y);if(hit!=null)return hit;}}
+        return null;
     }
     private void paintPicks(View view){
         if(view instanceof PickBox)((PickBox)view).paintPick();
@@ -225,23 +227,36 @@ public final class EasyActivity extends Activity {
     @Override public boolean dispatchTouchEvent(MotionEvent event){
         int x=(int)event.getRawX(),y=(int)event.getRawY();
         if(event.getActionMasked()==MotionEvent.ACTION_DOWN){
-            touchX=x;touchY=y;touchStart=event.getEventTime();blankDown=false;
-            if(list!=null&&(!picked.isEmpty()||textSelectionMode!=null)){
-                blankDown=containsScreen(list,x,y)&&!hitPick(list,x,y);
+            touchX=x;touchY=y;touchStart=event.getEventTime();blankDown=false;touchItem=null;downRevision=pickRevision;
+            if(list!=null&&containsScreen(list,x,y)){
+                PickBox hit=hitPick(list,x,y);touchItem=hit==null?null:hit.item;
+                blankDown=hit==null&&(!picked.isEmpty()||textSelectionMode!=null);
             }
         }
-        boolean clear=event.getActionMasked()==MotionEvent.ACTION_UP&&blankDown&&Math.hypot(x-touchX,y-touchY)<dp(10)&&event.getEventTime()-touchStart<500;
+        boolean tap=event.getActionMasked()==MotionEvent.ACTION_UP&&Math.hypot(x-touchX,y-touchY)<dp(10)&&event.getEventTime()-touchStart<400;
+        boolean clear=tap&&blankDown;
+        JSONObject candidate=touchItem;long revision=downRevision;
         boolean handled=super.dispatchTouchEvent(event);
         if(clear)clearPicks();
+        else if(tap&&candidate!=null&&textSelectionMode==null&&list!=null&&containsScreen(list,x,y)){
+            PickBox hit=hitPick(list,x,y);
+            if(hit!=null&&pickKey(hit.item).equals(pickKey(candidate))){
+                // Native View.performClick may be posted rather than called inline.
+                list.postDelayed(()->{if(!destroyed&&pickRevision==revision&&textSelectionMode==null&&("chat".equals(screen)||"gallery".equals(screen)))togglePick(candidate);},80);
+            }
+        }
+        if(event.getActionMasked()==MotionEvent.ACTION_CANCEL||event.getActionMasked()==MotionEvent.ACTION_UP){touchItem=null;blankDown=false;}
         return handled;
     }
     private void togglePick(JSONObject row){
+        pickRevision++;
         if(textSelectionMode!=null){textSelectionMode.finish();textSelectionMode=null;}
         String key=pickKey(row);
         if(picked.containsKey(key))picked.remove(key);else picked.put(key,row);
         updatePickHeader();
     }
     private void clearPicks(){
+        pickRevision++;
         if(textSelectionMode!=null){ActionMode mode=textSelectionMode;textSelectionMode=null;mode.finish();}
         picked.clear();updatePickHeader();
     }
