@@ -24,12 +24,19 @@ impl Message {
     pub fn summary(&self) -> &str { match &self.content { Content::Text(t) => t, Content::File { name, .. } => name } }
 }
 #[derive(Serialize, Deserialize)]
-pub struct InboxItem { pub peer: Peer, pub message: Message }
+pub struct InboxItem { pub peer: Peer, pub message: Message, #[serde(default)] pub group: Option<crate::groups::Packet> }
 pub fn put_inbox(dir: &Path, peer: Peer, mut message: Message) -> io::Result<()> {
     if message.id.is_none() { message.id = Some(uuid::Uuid::new_v4().to_string()); }
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
-    save(&path, &InboxItem { peer, message })
+    save(&path, &InboxItem { peer, message, group: None })
+}
+pub fn put_group_inbox(dir: &Path, peer: Peer, packet: crate::groups::Packet) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
+    let mut message = Message::new(Content::Text(packet.text.clone()), false);
+    message.id = Some(packet.id.clone());
+    save(&path, &InboxItem { peer, message, group: Some(packet) })
 }
 #[derive(Serialize, Deserialize)]
 pub struct SavedChat { pub peer: Peer, pub messages: Vec<Message> }

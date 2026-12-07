@@ -25,11 +25,13 @@ struct Beacon { magic: String, who: Identity }
 #[derive(Serialize, Deserialize)]
 struct Header { magic: String, who: Identity, body: Body }
 #[derive(Serialize, Deserialize)]
-enum Body { Text(String), QueuedText { id: String, text: String }, File { name: String, len: u64 } }
+enum Body { Text(String), QueuedText { id: String, text: String }, GroupText(crate::groups::Packet), SpeedTest { len: u64 }, File { name: String, len: u64 } }
 pub enum Event {
     Seen(Peer),
     Message(Peer, String, bool),
     Delivery { peer: String, id: String, ok: bool },
+    GroupDelivery { group: String, peer: String, id: String, ok: bool },
+    SpeedResult { peer: String, result: Result<f64, String> },
     Attachment { peer: Peer, name: String, path: PathBuf, len: u64, mine: bool },
     Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> },
     Progress { peer: String, done: u64, total: u64, mbps: f64 },
@@ -79,11 +81,11 @@ fn safe_name(s: &str) -> bool {
 fn copy_stream(mut r: impl Read, mut w: impl Write, len: u64, limit: u32,
     mut progress: impl FnMut(u64, f64)) -> io::Result<()> {
     let buffer_size = if limit == 0 { 1024 * 1024 } else { (u64::from(limit) * 1_000_000 / 8 / 20).clamp(8 * 1024, BLOCK as u64) as usize };
-    let mut buf = vec![0u8; buffer_size];
+    let mut buf = vec![0u8; buffer_size.min(len.max(1) as usize)];
     let start = Instant::now(); let mut last = start; let mut done = 0u64; let mut last_done = 0u64;
     let rate = u64::from(limit) * 1_000_000 / 8;
     while done < len {
-        let n = ((len - done).min(buffer_size as u64)) as usize;
+        let n = ((len - done).min(buf.len() as u64)) as usize;
         r.read_exact(&mut buf[..n])?;
         if rate > 0 {
             let target = Duration::from_secs_f64((done + n as u64) as f64 / rate as f64);
@@ -117,6 +119,17 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
             let mut message = crate::storage::Message::new(crate::storage::Content::Text(text), false);
             message.id = Some(id);
             crate::storage::put_inbox(&dir.with_file_name("inbox"), peer, message)?;
+            s.write_all(&[1])?;
+        }
+        Body::GroupText(packet) => {
+            if !packet.valid(&peer.who.id, own) { return Err(invalid("Invalid group message")); }
+            crate::storage::put_group_inbox(&dir.with_file_name("inbox"), peer, packet)?;
+            s.write_all(&[1])?;
+        }
+        Body::SpeedTest { len } => {
+            if len != 16 * 1024 * 1024 { return Err(invalid("Invalid speed test size")); }
+            s.write_all(&[1])?;
+            copy_stream(&mut s, io::sink(), len, 0, |_,_| {})?;
             s.write_all(&[1])?;
         }
         Body::File { name, len } => {
@@ -210,6 +223,38 @@ impl Network {
             let _ = tx.send(Event::Delivery { peer: peer.who.id, id, ok });
         });
     }
+    pub fn send_group(&self, peer: Peer, packet: crate::groups::Packet) {
+        let (who, tx) = (self.who.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let group = packet.group.id.clone();
+            let id = packet.id.clone();
+            let ok = (|| -> io::Result<()> {
+                let mut s = connect(&peer)?;
+                s.set_read_timeout(Some(Duration::from_secs(20)))?;
+                send_header(&mut s, who, Body::GroupText(packet))?;
+                ack(&mut s)
+            })().is_ok();
+            let _ = tx.send(Event::GroupDelivery { group, peer: peer.who.id, id, ok });
+        });
+    }
+    pub fn speed_test(&self, peer: Peer) {
+        let (who, tx) = (self.who.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let result = (|| -> io::Result<f64> {
+                let len = 16 * 1024 * 1024;
+                let mut s = connect(&peer)?;
+                s.set_read_timeout(Some(Duration::from_secs(15)))?;
+                s.set_write_timeout(Some(Duration::from_secs(15)))?;
+                send_header(&mut s, who, Body::SpeedTest { len })?;
+                ack(&mut s)?;
+                let start = Instant::now();
+                copy_stream(io::repeat(0x5a), &mut s, len, 0, |_,_| {})?;
+                ack(&mut s)?;
+                Ok(len as f64 * 8.0 / 1e6 / start.elapsed().as_secs_f64().max(0.001))
+            })().map_err(|e| e.to_string());
+            let _ = tx.send(Event::SpeedResult { peer: peer.who.name, result });
+        });
+    }
     pub fn rename(&mut self, dir: &Path, name: &str) -> io::Result<()> {
         let next = Identity { id: self.who.id.clone(), name: name.trim().to_owned() };
         if !valid(&next) { return Err(invalid("Invalid device name")); }
@@ -274,6 +319,12 @@ mod tests {
         let data = vec![42; BLOCK * 3 + 17]; let mut out = Vec::new();
         copy_stream(&data[..], &mut out, data.len() as u64, 0, |_,_|{}).unwrap();
         assert_eq!(data, out);
+    }
+    #[test] fn tiny_and_empty_transfers() {
+        let mut out = Vec::new();
+        copy_stream(&[][..], &mut out, 0, 0, |_,_|{}).unwrap();
+        copy_stream(&[7][..], &mut out, 1, 0, |_,_|{}).unwrap();
+        assert_eq!(out, vec![7]);
     }
     #[test] fn rejects_truncated_data() {
         assert!(copy_stream(&[1u8][..], Vec::new(), 2, 0, |_,_|{}).is_err());

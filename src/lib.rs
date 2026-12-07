@@ -1,5 +1,6 @@
 mod net;
 mod storage;
+mod groups;
 mod media;
 #[cfg(target_os = "windows")]
 mod windows_media;
@@ -31,6 +32,10 @@ struct Easy {
     #[cfg(target_os = "windows")]
     player: Option<windows_media::Player>,
     inflight: HashMap<String, String>, retry: HashMap<String, Instant>,
+    groups: Vec<groups::Group>, group_selected: Option<String>, group_new: bool,
+    group_name: String, group_members: std::collections::HashSet<String>, group_draft: String,
+    group_inflight: std::collections::HashSet<(String,String,String)>, group_retry: HashMap<(String,String),Instant>,
+    speed_testing: bool, speed_result: String,
     #[cfg(target_os = "windows")]
     tray: Option<windows_tray::Tray>,
     #[cfg(target_os = "windows")]
@@ -50,6 +55,7 @@ impl Easy {
         saved.avatar %= 4;
         let chats: HashMap<String, Chat> = storage::load::<Vec<SavedChat>>(&data.join("history.json")).unwrap_or_default()
             .into_iter().map(|c| (c.peer.who.id.clone(), Chat { peer: c.peer, seen: None, messages: c.messages })).collect();
+        let groups = storage::load::<Vec<groups::Group>>(&data.join("groups.json")).unwrap_or_default();
         let (tx, rx) = mpsc::sync_channel(256);
         let (net, status) = match Network::start(who, data.join("received"), tx, saved.auto_accept) {
             Ok(n) => (Some(n), String::new()), Err(e) => (None, format!("Network: {e}")),
@@ -66,6 +72,8 @@ impl Easy {
             status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, saved, preview: None,
             chat_search: String::new(), show_files: false, inbox_check: Instant::now() - Duration::from_secs(2),
             inflight: HashMap::new(), retry: HashMap::new(),
+            groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
+            group_inflight: Default::default(), group_retry: HashMap::new(), speed_testing: false, speed_result: String::new(),
             gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(),
             #[cfg(target_os = "windows")]
             recorder: None,
@@ -124,6 +132,127 @@ impl Easy {
             }
         }
     }
+    fn save_groups(&mut self) -> bool {
+        match storage::save(&self.data.join("groups.json"), &self.groups) {
+            Ok(()) => true, Err(e) => { self.status = format!("Группы: {e}"); false }
+        }
+    }
+    fn receive_group(&mut self, peer: net::Peer, packet: groups::Packet) -> bool {
+        let Some(net) = &self.net else { return false; };
+        if !packet.valid(&peer.who.id, &net.who.id) { return true; }
+        let existing = self.groups.iter().position(|g| g.info.id == packet.group.id);
+        if let Some(i) = existing {
+            if !self.groups[i].info.same_members(&packet.group) { return true; }
+            if self.groups[i].messages.iter().any(|e| e.packet.id == packet.id && e.sender.id == peer.who.id) { return true; }
+            self.groups[i].messages.push(groups::Entry { packet, sender: peer.who, pending: vec![] });
+            if self.save_groups() { true } else { self.groups[i].messages.pop(); false }
+        } else {
+            self.groups.push(groups::Group { info: packet.group.clone(), messages: vec![groups::Entry { packet, sender: peer.who, pending: vec![] }] });
+            if self.save_groups() { true } else { self.groups.pop(); false }
+        }
+    }
+    fn dispatch_groups(&mut self) {
+        let Some(net) = &self.net else { return; };
+        let mut busy = std::collections::HashSet::new();
+        for (g,p,_) in &self.group_inflight { busy.insert((g.clone(),p.clone())); }
+        for g in &self.groups {
+            for e in &g.messages {
+                for peer in &e.pending {
+                    if self.group_inflight.len() >= 8 { return; }
+                    let pair = (g.info.id.clone(),peer.clone());
+                    if busy.contains(&pair) || self.group_retry.get(&pair).map(|t|t.elapsed()<Duration::from_secs(5)).unwrap_or(false) { continue; }
+                    if let Some(c) = self.chats.get(peer).filter(|c|online(c)) {
+                        busy.insert(pair);
+                        self.group_inflight.insert((g.info.id.clone(),peer.clone(),e.packet.id.clone()));
+                        net.send_group(c.peer.clone(), e.packet.clone());
+                    }
+                }
+            }
+        }
+    }
+    fn create_group_ui(&mut self, ctx: &egui::Context, safe: egui::Rect) {
+        if !self.group_new { return; }
+        let mut open = true;
+        let mut create = false;
+        egui::Window::new("Новая группа").open(&mut open).constrain_to(safe).show(ctx, |ui| {
+            ui.label("Название");
+            ui.text_edit_singleline(&mut self.group_name);
+            ui.label("Выберите от 2 до 15 устройств");
+            egui::ScrollArea::vertical().max_height((safe.height()*0.5).max(100.0)).show(ui, |ui| {
+                let mut devices: Vec<_> = self.chats.values().collect();
+                devices.sort_by_key(|c|c.peer.who.name.to_lowercase());
+                for c in devices {
+                    let id = &c.peer.who.id;
+                    let mut enabled = self.group_members.contains(id);
+                    if ui.checkbox(&mut enabled, format!("{} · {}", c.peer.who.name, if online(c) {"в сети"} else {"не в сети"})).changed() {
+                        if enabled && self.group_members.len() < 15 { self.group_members.insert(id.clone()); }
+                        if !enabled { self.group_members.remove(id); }
+                    }
+                }
+            });
+            create = ui.add_enabled(self.net.is_some() && self.group_members.len() >= 2 && !self.group_name.trim().is_empty() && self.group_name.trim().len() <= 128,egui::Button::new("Создать")).clicked();
+        });
+        self.group_new = open;
+        if create {
+            if let Some(net) = &self.net {
+                let mut members = vec![net.who.clone()];
+                members.extend(self.group_members.iter().filter_map(|id|self.chats.get(id).map(|c|c.peer.who.clone())));
+                let info = groups::GroupInfo { id: uuid::Uuid::new_v4().to_string(), name: self.group_name.trim().into(), members };
+                self.groups.push(groups::Group { info: info.clone(), messages: vec![] });
+                if self.save_groups() {
+                    self.group_selected = Some(info.id); self.selected = None; self.group_draft.clear();
+                    self.group_new = false; self.group_members.clear(); self.group_name.clear();
+                } else { self.groups.pop(); }
+            }
+        }
+    }
+    fn group_ui(&mut self, ui: &mut egui::Ui, narrow: bool) {
+        let Some(key) = self.group_selected.clone() else { return; };
+        let Some(i) = self.groups.iter().position(|g|g.info.id==key) else { self.group_selected = None; return; };
+        let own = self.net.as_ref().map(|n|n.who.clone());
+        ui.horizontal(|ui| {
+            if narrow && ui.button("‹").clicked() { self.group_selected = None; }
+            ui.heading(&self.groups[i].info.name);
+        });
+        let g = &self.groups[i];
+        ui.label(RichText::new(format!("{} участников · {}",g.info.members.len(),g.info.members.iter().map(|m|m.name.as_str()).collect::<Vec<_>>().join(", "))).weak().small());
+        let room = (ui.available_height()-84.0).max(40.0);
+        egui::ScrollArea::vertical().id_salt(("group",&key)).max_height(room).stick_to_bottom(true).show(ui, |ui| {
+            if g.messages.is_empty() { ui.label("Напишите сообщение: группа появится у участников после доставки."); }
+            for e in &g.messages {
+                let mine = own.as_ref().map(|n|n.id==e.sender.id).unwrap_or(false);
+                ui.with_layout(if mine { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) }, |ui| {
+                    let fill = if mine { if self.dark {Color32::from_rgb(68,61,34)} else {Color32::from_rgb(255,242,174)} } else {ui.visuals().widgets.inactive.bg_fill};
+                    egui::Frame::new().fill(fill).corner_radius(12).inner_margin(10).show(ui, |ui| {
+                        ui.set_max_width((ui.available_width()*0.8).max(70.0));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&e.sender.name).strong().small());
+                            ui.add(egui::Label::new(&e.packet.text).wrap());
+                            if mine { ui.label(RichText::new(if e.pending.is_empty() {"Доставлено всем".into()} else {format!("Ожидают: {}",e.pending.len())}).weak().small()); }
+                        });
+                    });
+                });
+            }
+        });
+        let mut send = false;
+        ui.horizontal(|ui| {
+            let width = (ui.available_width()-62.0).max(40.0);
+            let input = ui.add_sized([width,40.0],egui::TextEdit::singleline(&mut self.group_draft).hint_text("Сообщение группе"));
+            send = ui.button("➤").clicked() || (input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)));
+        });
+        if send {
+            if let Some(sender) = own {
+                let text = self.group_draft.trim();
+                if text.is_empty() { return; }
+                if text.len() > 16*1024 { self.status = "Сообщение слишком длинное".into(); return; }
+                let info = self.groups[i].info.clone();
+                let pending = info.members.iter().filter(|m|m.id!=sender.id).map(|m|m.id.clone()).collect();
+                let packet = groups::Packet {group:info,id:uuid::Uuid::new_v4().to_string(),text:text.into(),time:groups::now()};
+                self.groups[i].messages.push(groups::Entry {packet,sender,pending});
+                if self.save_groups() { self.group_draft.clear(); } else {self.groups[i].messages.pop();}
+            }
+        }
+    }
     fn poll_inbox(&mut self, ctx: &egui::Context) {
         if self.inbox_check.elapsed() < Duration::from_millis(400) { return; }
         self.inbox_check = Instant::now();
@@ -131,6 +260,11 @@ impl Easy {
         let mut items: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json")).filter_map(|p| storage::load::<storage::InboxItem>(&p).ok().map(|item| (p, item))).collect();
         items.sort_by_key(|(_, item)| item.message.time);
         for (path, item) in items {
+            if let Some(packet) = item.group {
+                if self.receive_group(item.peer, packet) { let _ = std::fs::remove_file(path); }
+                else { break; }
+                continue;
+            }
             let key = item.peer.who.id.clone();
             let id = item.message.id.clone();
             let duplicate = self.chats.get(&key).map(|c| c.messages.iter().any(|m| !m.mine && m.id == id)).unwrap_or(false);
@@ -174,6 +308,24 @@ impl Easy {
                         } else { self.retry.remove(&peer); }
                     } else { self.retry.insert(peer, Instant::now()); }
                 }
+                Event::GroupDelivery { group, peer, id, ok } => {
+                    self.group_inflight.remove(&(group.clone(),peer.clone(),id.clone()));
+                    let pair = (group.clone(),peer.clone());
+                    if ok {
+                        if let Some(i) = self.groups.iter().position(|g|g.info.id==group) {
+                            if let Some(j) = self.groups[i].messages.iter().position(|e|e.packet.id==id) {
+                                let previous = self.groups[i].messages[j].pending.clone();
+                                self.groups[i].messages[j].pending.retain(|p|p!=&peer);
+                                if !self.save_groups() { self.groups[i].messages[j].pending = previous; self.group_retry.insert(pair,Instant::now()); }
+                                else { self.group_retry.remove(&pair); }
+                            }
+                        }
+                    } else { self.group_retry.insert(pair,Instant::now()); }
+                }
+                Event::SpeedResult { peer, result } => {
+                    self.speed_testing = false;
+                    self.speed_result = match result { Ok(v)=>format!("{} · {:.1} Мбит/с (TCP, 16 МиБ)",peer,v),Err(e)=>format!("{} · тест не удался: {}",peer,e) };
+                }
                 Event::Attachment { peer, name, path, len, mine } => {
                     let id = peer.who.id.clone();
                     self.chat(peer).messages.push(Message::new(Content::File { name, path, len }, mine));
@@ -189,9 +341,19 @@ impl Easy {
         if dirty { self.save_history(); }
         self.poll_inbox(ctx);
         self.dispatch_queue();
+        self.dispatch_groups();
     }
     fn list(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Устройства");
+        ui.horizontal(|ui| {
+            ui.heading("Устройства");
+            if ui.button("+ Группа").clicked() { self.group_new = true; }
+        });
+        for g in &self.groups {
+            if ui.selectable_label(self.group_selected.as_ref()==Some(&g.info.id), format!("◉  {}  ·  {}",g.info.name,g.info.members.len())).clicked() {
+                self.group_selected = Some(g.info.id.clone()); self.selected = None; self.group_draft.clear();
+            }
+        }
+        if !self.groups.is_empty() {ui.separator();}
         ui.label(RichText::new("Локальная сеть · без серверов").weak().small());
         ui.add_space(6.0);
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Поиск устройства").desired_width(f32::INFINITY));
@@ -223,7 +385,7 @@ impl Easy {
                 if selected || click.hovered() {
                     ui.painter().rect_stroke(response.rect, 12.0, egui::Stroke::new(1.0_f32, if selected { accent(self.dark) } else { ui.visuals().widgets.hovered.bg_stroke.color }), egui::StrokeKind::Inside);
                 }
-                if click.clicked() { self.selected = Some(k); self.chat_search.clear(); self.show_files = false; }
+                if click.clicked() { self.group_selected = None; self.selected = Some(k); self.chat_search.clear(); self.show_files = false; }
             }
         });
     }
@@ -427,6 +589,15 @@ impl Easy {
         });
         ui.separator();
         if self.selected.is_none() { return; }
+        ui.horizontal_wrapped(|ui| {
+            let available = self.chats.get(&id).map(online).unwrap_or(false) && self.net.is_some() && !self.speed_testing;
+            if ui.add_enabled(available,egui::Button::new("Тест скорости")).clicked() {
+                if let (Some(net),Some(c)) = (&self.net,self.chats.get(&id)) {
+                    self.speed_testing = true; self.speed_result = "Измерение…".into(); net.speed_test(c.peer.clone());
+                }
+            }
+            if !self.speed_result.is_empty() { ui.label(RichText::new(&self.speed_result).weak().small()); }
+        });
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 90.0).max(40.0);
             ui.add_sized([width, 28.0], egui::TextEdit::singleline(&mut self.chat_search).hint_text("Поиск по чату"));
@@ -591,8 +762,9 @@ impl eframe::App for Easy {
             egui::SidePanel::left("devices").default_width(260.0).min_width(180.0).show(ctx, |ui| self.list(ui));
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            if narrow && self.selected.is_none() { self.list(ui); } else { self.conversation(ui, narrow); }
+            if self.group_selected.is_some() { self.group_ui(ui,narrow); } else if narrow && self.selected.is_none() { self.list(ui); } else { self.conversation(ui, narrow); }
         });
+        self.create_group_ui(ctx,safe);
         self.gallery_ui(ctx, safe);
         #[cfg(target_os = "windows")]
         {
