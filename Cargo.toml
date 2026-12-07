@@ -1,6 +1,6 @@
 [package]
 name = "easy"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -34,3 +34,5 @@ name = "android.permission.ACCESS_NETWORK_STATE"
 opt-level = 3
 lto = "thin"
 strip = true
+debug = 0
+codegen-units = 1

@@ -10,6 +10,8 @@ struct Easy {
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
     status: String, path: String, data: PathBuf,
+    #[cfg(target_os = "android")]
+    android_app: Option<winit::platform::android::activity::AndroidApp>,
 }
 impl Easy {
     fn new(cc: &eframe::CreationContext<'_>, data: PathBuf) -> Self {
@@ -26,7 +28,10 @@ impl Easy {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         Self { net, rx, chats: HashMap::new(), selected: None, draft: String::new(), limit: 100, unlimited: true,
             dark: true, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
-            status, path: String::new(), data }
+            status, path: String::new(), data,
+            #[cfg(target_os = "android")]
+            android_app: None,
+        }
     }
     fn chat(&mut self, peer: Peer) -> &mut Chat {
         let c = self.chats.entry(peer.who.id.clone()).or_insert_with(|| Chat { peer: peer.clone(), seen: Instant::now(), messages: Vec::new() });
@@ -123,7 +128,52 @@ impl eframe::App for Easy {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll();
         ctx.request_repaint_after(Duration::from_millis(250));
-        let narrow = ctx.screen_rect().width() < 620.0;
+        let mut safe = ctx.screen_rect();
+        #[cfg(target_os = "android")]
+        {
+            // NativeActivity surfaces may include the status and navigation bars.
+            // Respect the reported content rect, retaining a conservative fallback
+            // when an OEM reports an empty or full-surface rectangle.
+            let scale = ctx.pixels_per_point().max(0.1);
+            let mut top = 36.0_f32;
+            let mut bottom = 32.0_f32;
+            let mut left = 0.0_f32;
+            let mut right = 0.0_f32;
+            if let Some(app) = &self.android_app {
+                let r = app.content_rect();
+                let w = safe.width() * scale;
+                let h = safe.height() * scale;
+                if r.right > r.left && r.bottom > r.top &&
+                    r.left >= 0 && r.top >= 0 &&
+                    r.right as f32 <= w + 2.0 && r.bottom as f32 <= h + 2.0 {
+                    top = top.max(r.top as f32 / scale);
+                    bottom = bottom.max((h - r.bottom as f32).max(0.0) / scale);
+                    left = r.left as f32 / scale;
+                    right = (w - r.right as f32).max(0.0) / scale;
+                }
+            }
+            // Avoid consuming the whole viewport when the IME is visible.
+            top = top.min(safe.height() * 0.2);
+            bottom = bottom.min((safe.height() - top - 120.0).max(0.0));
+            left = left.min(safe.width() * 0.2);
+            right = right.min(safe.width() * 0.2);
+            let frame = egui::Frame::new().fill(ctx.style().visuals.panel_fill);
+            egui::TopBottomPanel::top("android_status_inset").exact_height(top)
+                .frame(frame).show(ctx, |_| {});
+            egui::TopBottomPanel::bottom("android_navigation_inset").exact_height(bottom)
+                .frame(frame).show(ctx, |_| {});
+            if left > 0.0 {
+                egui::SidePanel::left("android_left_inset").exact_width(left).resizable(false)
+                    .frame(frame).show(ctx, |_| {});
+            }
+            if right > 0.0 {
+                egui::SidePanel::right("android_right_inset").exact_width(right).resizable(false)
+                    .frame(frame).show(ctx, |_| {});
+            }
+            safe.min += egui::vec2(left, top);
+            safe.max -= egui::vec2(right, bottom);
+        }
+        let narrow = safe.width() < 620.0;
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("Easy").color(Color32::from_rgb(65, 155, 238)).size(25.0));
@@ -144,7 +194,7 @@ impl eframe::App for Easy {
         });
         if self.settings {
             let mut open = true;
-            egui::Window::new("Настройки").open(&mut open).collapsible(false).show(ctx, |ui| {
+            egui::Window::new("Настройки").constrain_to(safe).open(&mut open).collapsible(false).show(ctx, |ui| {
                 if ui.checkbox(&mut self.dark, "Тёмная тема").changed() { ctx.set_visuals(if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() }); }
                 ui.label("Скорость исходящей передачи (на файл)");
                 ui.selectable_value(&mut self.unlimited, true, "∞  Без ограничений");
@@ -162,7 +212,7 @@ impl eframe::App for Easy {
         }
         if let Some(o) = self.offers.front() {
             let mut decision = None;
-            egui::Window::new("Входящий файл").collapsible(false).show(ctx, |ui| {
+            egui::Window::new("Входящий файл").constrain_to(safe).collapsible(false).show(ctx, |ui| {
                 ui.label(format!("{}: {}", o.peer.who.name, o.name));
                 ui.label(format!("{:.2} МБ", o.len as f64 / 1e6));
                 ui.horizontal(|ui| { if ui.button("Принять").clicked() { decision = Some(true); } if ui.button("Отклонить").clicked() { decision = Some(false); } });
@@ -180,6 +230,10 @@ pub fn desktop() -> eframe::Result<()> {
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     let base = app.internal_data_path().expect("Android internal data directory");
-    let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
-    let _ = eframe::run_native("Easy", options, Box::new(move |cc| Ok(Box::new(Easy::new(cc, base)))));
+    let options = eframe::NativeOptions { android_app: Some(app.clone()), ..Default::default() };
+    let _ = eframe::run_native("Easy", options, Box::new(move |cc| {
+        let mut easy = Easy::new(cc, base);
+        easy.android_app = Some(app);
+        Ok(Box::new(easy))
+    }));
 }
