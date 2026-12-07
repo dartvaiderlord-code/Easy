@@ -47,7 +47,7 @@ struct Easy {
     preview: Option<(String, egui::TextureHandle)>,
     auto_accept: bool, tray_enabled: bool, autostart: bool, background: bool,
     chat_search: String, show_files: bool, inbox_check: Instant,
-    gallery: bool, gallery_search: String, gallery_kind: Option<Kind>, gallery_page: usize,
+    gallery: bool, gallery_peer:Option<String>, gallery_tiles:bool, gallery_from_home:bool, gallery_search: String, gallery_kind: Option<Kind>, gallery_page: usize,
     thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
     inline_cache: chat_ui::InlineCache,
     logo: Option<egui::TextureHandle>, search_open: bool, chat_menu: bool, chat_filter_open: bool,
@@ -136,7 +136,7 @@ impl Easy {
             groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
             group_inflight: Default::default(), group_retry: HashMap::new(), speed_testing: false, speed_result: String::new(),
             file_inflight: Default::default(), file_retry: HashMap::new(), file_progress: HashMap::new(),
-            gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(), inline_cache: chat_ui::InlineCache::new(), logo: if cfg!(target_os="android"){None}else{brand::texture(ctx)}, search_open:false,chat_menu:false,chat_filter_open:false,
+            gallery: false, gallery_peer:None, gallery_tiles:true, gallery_from_home:false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(), inline_cache: chat_ui::InlineCache::new(), logo: if cfg!(target_os="android"){None}else{brand::texture(ctx)}, search_open:false,chat_menu:false,chat_filter_open:false,
             #[cfg(target_os="android")]
             composer_geometry:String::new(),
             #[cfg(target_os="android")]
@@ -602,6 +602,7 @@ impl Easy {
                 let subtitle:String=c.messages.last().map(|m|m.summary().chars().take(38).collect()).unwrap_or_default();
                 let color=if selected {if self.dark{Color32::from_rgb(55,100,61)}else{Color32::from_rgb(225,242,203)}} else if self.dark{Color32::from_rgb(65,70,64)}else{Color32::from_rgb(244,239,229)};
                 let frame=egui::Frame::new().fill(color).corner_radius(15).inner_margin(10);
+                let mut folder_clicked=false;let mut folder_rect=None;
                 let response=frame.show(ui,|ui|{
                     ui.set_min_width((ui.available_width()-2.0).max(0.0));
                     ui.horizontal(|ui|{
@@ -611,9 +612,11 @@ impl Easy {
                             chat_ui::presence(ui,connected);
                             if !subtitle.is_empty(){ui.label(RichText::new(subtitle).size(12.0).color(if self.dark{Color32::from_rgb(183,190,199)}else{Color32::from_rgb(85,94,105)}));}
                         });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{let f=chat_ui::icon(ui,"folder",true).on_hover_text("Файлы устройства");folder_rect=Some(f.rect);folder_clicked=f.clicked();});
                     });
                 }).response;
-                let click=ui.interact(response.rect,egui::Id::new(("device", &k)),egui::Sense::click());
+                let mut clickable=response.rect;if let Some(r)=folder_rect{clickable.max.x=r.min.x.max(clickable.min.x);}
+                let click=ui.interact(clickable,egui::Id::new(("device", &k)),egui::Sense::click());
                 #[cfg(target_os="android")]
                 {
                     let marker=egui::Id::new(("device-layout-log",&k));
@@ -625,7 +628,8 @@ impl Easy {
                 }
                 if selected||click.hovered(){ui.painter().rect_stroke(response.rect,15.0,egui::Stroke::new(1.0,accent(self.dark)),egui::StrokeKind::Inside);}
                 if click.secondary_clicked(){self.context_target=Some(ContextTarget::Chat(k.clone()));}
-                if click.clicked()&&!click.secondary_clicked(){self.group_selected=None;self.selected=Some(k);self.chat_search.clear();self.show_files=false;self.chat_menu=false;self.chat_filter_open=false;self.draft.clear();}
+                if folder_clicked{self.group_selected=None;self.open_gallery(Some(k.clone()),true);}
+                if click.clicked()&&!click.secondary_clicked(){self.gallery=false;self.group_selected=None;self.selected=Some(k);self.chat_search.clear();self.show_files=false;self.chat_menu=false;self.chat_filter_open=false;self.draft.clear();}
                 ui.add_space(3.0);
             }
         });
@@ -746,12 +750,40 @@ impl Easy {
             }
         }
     }
-    fn gallery_ui(&mut self, ctx: &egui::Context, safe: egui::Rect) {
+    fn open_gallery(&mut self,peer:Option<String>,from_home:bool){self.gallery=true;self.gallery_peer=peer;self.gallery_from_home=from_home;self.gallery_search.clear();self.gallery_kind=None;self.gallery_page=0;}
+    fn gallery_ui(&mut self, ui:&mut egui::Ui) {
         if !self.gallery { return; }
-        let mut open = true;
+        let ctx=ui.ctx().clone();
         let mut action: Option<(String, PathBuf, u8)> = None;
-        egui::Window::new("Галерея файлов").open(&mut open).constrain_to(safe).default_width((safe.width() - 32.0).clamp(240.0, 680.0)).show(ctx, |ui| {
-            ui.label("Все вложения из вашей переписки");
+        let mut send:Option<(String,Vec<PathBuf>)>=None;
+        let mut close=false;
+        let mut scope=self.gallery_peer.clone();
+        let title=scope.as_ref().and_then(|id|self.chats.get(id)).map(|c|c.peer.who.name.clone()).unwrap_or("Все устройства".into());
+        ui.horizontal_wrapped(|ui|{
+            if chat_ui::icon(ui,"back",true).on_hover_text("Назад").clicked(){close=true;}
+            ui.heading("Файлы");
+            egui::ComboBox::from_id_salt("file-scope").selected_text(title).show_ui(ui,|ui|{
+                ui.selectable_value(&mut scope,None,"Все устройства");
+                let mut peers:Vec<_>=self.chats.iter().collect();peers.sort_by_key(|(_,c)|c.peer.who.name.to_lowercase());
+                for (id,c) in peers{ui.selectable_value(&mut scope,Some(id.clone()),&c.peer.who.name);}
+            });
+            if ui.selectable_label(self.gallery_tiles,"▦ Плитка").clicked(){self.gallery_tiles=true;}
+            if ui.selectable_label(!self.gallery_tiles,"☰ Список").clicked(){self.gallery_tiles=false;}
+        });
+        if scope!=self.gallery_peer{self.open_gallery(scope.clone(),false);}
+        if close{self.gallery=false;self.thumbs.clear();return;}
+        #[cfg(not(target_os="android"))]
+        {
+            ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(scope.is_some(),egui::Button::new("+ Отправить файлы")).clicked(){
+                    if let (Some(peer),Some(paths))=(scope.clone(),rfd::FileDialog::new().pick_files()){send=Some((peer,paths));}
+                }
+                ui.label(if scope.is_some(){"Или перетащите сюда файлы"}else{"Выберите устройство для отправки"});
+            });
+            let dropped:Vec<_>=ctx.input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect());
+            if !dropped.is_empty(){if let Some(peer)=scope.clone(){send=Some((peer,dropped));}else{self.status="Выберите устройство для отправки файлов".into();}}
+        }
+        {
             if field!(self,ui,gallery_search,"Поиск файлов",ui.available_width(),34.0,native_input::Target::GallerySearch).changed() { self.gallery_page = 0; }
             ui.horizontal_wrapped(|ui| {
                 for (kind, label) in [(None,"Все"),(Some(Kind::Photo),"Фото"),(Some(Kind::Video),"Видео"),(Some(Kind::Audio),"Аудио"),(Some(Kind::File),"Файлы")] {
@@ -759,7 +791,7 @@ impl Easy {
                 }
             });
             let query = self.gallery_search.trim().to_lowercase();
-            let mut rows: Vec<_> = self.chats.values().flat_map(|c| c.messages.iter().filter_map(|m| {
+            let mut rows: Vec<_> = self.chats.iter().filter(|(id,_)|scope.as_ref().map_or(true,|p|p==*id)).flat_map(|(_,c)| c.messages.iter().filter_map(|m| {
                 if let Content::File { name, path, len } = &m.content {
                     let kind = Kind::from_name(name);
                     if self.gallery_kind.map_or(true, |v| v == kind) && (query.is_empty() || name.to_lowercase().contains(&query) || c.peer.who.name.to_lowercase().contains(&query)) {
@@ -769,7 +801,7 @@ impl Easy {
                 None
             })).collect();
             let own=self.net.as_ref().map(|n|n.who.id.as_str()).unwrap_or("");
-            for g in &self.groups {
+            for g in self.groups.iter().filter(|g|scope.as_ref().map_or(true,|p|p==&g.info.id)) {
                 for e in &g.messages {
                     if let Some(Content::File {name,path,len})=&e.file {
                         let kind=Kind::from_name(name);
@@ -790,39 +822,53 @@ impl Easy {
             let start = self.gallery_page * 12;
             let visible = &rows[start.min(rows.len())..(start+12).min(rows.len())];
             self.thumbs.retain(|p,_| visible.iter().any(|r| &r.3 == p));
-            egui::ScrollArea::vertical().max_height((safe.height()-180.0).max(100.0)).show(ui, |ui| {
-                for (_,peer,name,path,len,kind,mine) in visible {
-                    ui.group(|ui| {
-                        ui.horizontal(|ui| {
-                            if *kind == Kind::Photo {
-                                let texture = self.thumbs.entry(path.clone()).or_insert_with(|| media::image(path, 96).ok().map(|img| {
-                                    ctx.load_texture(format!("thumb-{}",path.display()), egui::ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw()),egui::TextureOptions::LINEAR)
-                                }));
-                                if let Some(t) = texture { ui.image((t.id(), t.size_vec2())); }
-                            }
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(name).strong());
-                                ui.label(RichText::new(format!("{} · {:.2} МБ · {} · {}",kind.label(),*len as f64/1e6,peer,if *mine {"Отправлено"} else {"Получено"})).weak().small());
-                                ui.horizontal_wrapped(|ui| {
-                                    if *kind == Kind::Photo && ui.button("Смотреть").clicked() { action = Some((name.clone(), path.clone(), 0)); }
-                                    if matches!(kind, Kind::Audio | Kind::Video) && ui.button("Играть").clicked() { action = Some((name.clone(), path.clone(), 1)); }
-                                    if ui.button(if cfg!(target_os = "android") {"Сохранить как…"} else {"Папка"}).clicked() { action = Some((name.clone(), path.clone(), 2)); }
-                                    if ui.button("Удалить").clicked(){action=Some((name.clone(),path.clone(),3));}
+            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
+                let cols=if self.gallery_tiles{((ui.available_width()/165.0).floor() as usize).clamp(1,6)}else{1};
+                let cell=((ui.available_width()-(cols.saturating_sub(1) as f32)*8.0)/cols as f32).max(90.0);
+                for chunk in visible.chunks(cols){
+                    ui.horizontal_top(|ui|{
+                        ui.spacing_mut().item_spacing.x=8.0;
+                        for (_,peer,name,path,len,kind,mine) in chunk{
+                            ui.allocate_ui_with_layout(egui::vec2(cell,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
+                                ui.set_width(cell);
+                                egui::Frame::group(ui.style()).corner_radius(10).show(ui,|ui|{
+                                    let avail=(cell-16.0).max(60.0);ui.set_width(avail);
+                                    let tiles=self.gallery_tiles;
+                                    let render=|ui:&mut egui::Ui,cache:&mut HashMap<PathBuf,Option<egui::TextureHandle>>,action:&mut Option<(String,PathBuf,u8)>|{
+                                        let size=if tiles{egui::vec2(avail,92.0)}else{egui::vec2(64.0,54.0)};
+                                        if *kind==Kind::Photo{
+                                            let texture=cache.entry(path.clone()).or_insert_with(||media::image(path,160).ok().map(|img|ctx.load_texture(format!("file-thumb-{}",path.display()),egui::ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw()),egui::TextureOptions::LINEAR)));
+                                            if let Some(t)=texture{let v=t.size_vec2();let factor=(size.x/v.x).min(size.y/v.y);if ui.add(egui::Image::new((t.id(),v*factor)).sense(egui::Sense::click())).clicked(){*action=Some((name.clone(),path.clone(),0));}}
+                                            else{ui.add_sized(size,egui::Label::new("Фото"));}
+                                        }else{ui.add_sized(size,egui::Label::new(RichText::new(kind.label()).size(14.0)));}
+                                    };
+                                    let details=|ui:&mut egui::Ui,action:&mut Option<(String,PathBuf,u8)>|{
+                                        ui.add(egui::Label::new(RichText::new(name).strong()).wrap());
+                                        ui.label(RichText::new(format!("{} · {} · {}",format_file_size(*len),peer,if *mine{"Отправлено"}else{"Получено"})).small().weak());
+                                        ui.horizontal_wrapped(|ui|{
+                                            if ui.button("Открыть").clicked(){*action=Some((name.clone(),path.clone(),if *kind==Kind::Photo{0}else if matches!(kind,Kind::Audio|Kind::Video){1}else{4}));}
+                                            if ui.button("Папка").clicked(){*action=Some((name.clone(),path.clone(),2));}
+                                            if ui.button("Удалить").clicked(){*action=Some((name.clone(),path.clone(),3));}
+                                        });
+                                    };
+                                    if tiles{render(ui,&mut self.thumbs,&mut action);details(ui,&mut action);}
+                                    else{ui.horizontal_top(|ui|{render(ui,&mut self.thumbs,&mut action);ui.vertical(|ui|{details(ui,&mut action);});});}
                                 });
                             });
-                        });
+                        }
                     });
                 }
-                if rows.is_empty() { ui.label("Нет вложений"); }
+                if rows.is_empty(){ui.label("Нет файлов");}
             });
-        });
-        self.gallery = open;
-        if !open { self.thumbs.clear(); }
+        }
+        if let Some((peer,paths))=send{self.send_files(&peer,paths);}
         if let Some((name,path,what)) = action {
             match what {
-                0 => self.preview_image(ctx, name, path),
+                0 => self.preview_image(&ctx, name, path),
                 1 => self.play_media(name,path),
                 3 => self.confirm_delete=Some(LocalAction::File(path)),
+                #[cfg(not(target_os="android"))]
+                4=>if let Err(e)=open_media(&path){self.status=e.to_string();},
                 _ => {
                     #[cfg(target_os = "android")]
                     self.export_android(&name,&path);
@@ -944,7 +990,7 @@ impl Easy {
         if self.chat_menu{
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Поиск по чату").clicked(){self.chat_filter_open=!self.chat_filter_open;self.chat_menu=false;}
-                if ui.button("Вложения").clicked(){self.show_files=!self.show_files;self.chat_menu=false;}
+                if ui.button("Файлы").clicked(){self.open_gallery(Some(id.clone()),false);self.chat_menu=false;}
                 if ui.button("Настройки").clicked(){self.settings=true;self.chat_menu=false;}
                 if ui.button("Удалить чат").clicked(){self.confirm_delete=Some(LocalAction::Chat(id.clone()));self.chat_menu=false;}
                 let available=self.chats.get(&id).map(online).unwrap_or(false)&&self.net.is_some()&&!self.speed_testing;
@@ -1282,7 +1328,7 @@ impl eframe::App for Easy {
                     ui.heading(RichText::new("Easy").color(accent(self.dark)).size(25.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         if chat_ui::icon(ui,"settings",true).on_hover_text("Настройки").clicked(){self.settings=!self.settings;}
-                        if chat_ui::icon(ui,"folder",true).on_hover_text("Файлы").clicked(){self.gallery=!self.gallery;}
+                        if chat_ui::icon(ui,"folder",true).on_hover_text("Файлы").clicked(){if self.gallery{self.gallery=false;}else{self.open_gallery(None,true);}}
                         if chat_ui::icon(ui,"search",true).on_hover_text("Поиск").clicked(){self.search_open=!self.search_open;if !self.search_open{self.search.clear();}}
                     });
                 });
@@ -1305,10 +1351,10 @@ impl eframe::App for Easy {
                 if narrow&&self.selected.is_none(){self.list(&mut child);}else{self.conversation(&mut child,narrow);}
             }
             #[cfg(not(target_os="android"))]
-            if narrow && self.selected.is_none() { self.list(ui); } else { self.conversation(ui, narrow); }
+            if self.gallery{self.gallery_ui(ui);}else if narrow && self.selected.is_none() { self.list(ui); } else { self.conversation(ui, narrow); }
         });
         // Group protocol, history and UI methods retained; group navigation hidden.
-        self.gallery_ui(ctx, safe);
+        // The desktop file manager is a primary screen, not an overlapping dialog.
         #[cfg(target_os = "windows")]
         {
             if let Some(r) = &self.recorder {
@@ -1519,6 +1565,7 @@ mod comfort_layout_tests{
         assert_eq!(chat_bottom_inset(800.,24.,24.,52.,Some(428.),false),24.);
     }
 }
+fn format_file_size(len:u64)->String{if len<1024{format!("{len} Б")}else if len<1024*1024{format!("{:.1} КБ",len as f64/1024.0)}else{format!("{:.2} МБ",len as f64/1048576.0)}}
 fn online(chat: &Chat) -> bool { chat.seen.map(|t| t.elapsed() < Duration::from_secs(12)).unwrap_or(false) }
 fn initials(name: &str) -> String { name.chars().filter(|c| c.is_alphanumeric()).take(2).flat_map(char::to_uppercase).collect() }
 fn avatar_color(i: u8) -> Color32 {

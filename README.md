@@ -82,3 +82,6 @@ CI: emulator smoke test now injects a synthetic LAN text peer, opens its chat, c
 
 ## Android 0.11
 The Android front end is now a standard Java Activity with native ListView, selectable TextView and EditText, using the existing Rust networking, persistence and transfer engine via a small JNI command/state bridge. Windows retains its Rust/egui UI. Animated media uses Android ImageDecoder on API 28+; older versions use still previews. The native gallery loads recent attachments in batches of 100, with search, filters and a load-more action. Group UI remains hidden as in previous versions.
+
+## 0.12: chat and file manager
+Android and desktop now have a separate file-manager view with per-peer folders, list/grid layout and sending files. Android previews selected attachments before sending; desktop accepts file picker and drag-and-drop. The file manager uses the same durable history and transfer queue as chat.

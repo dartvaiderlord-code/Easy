@@ -14,9 +14,12 @@ def find(test,tries=15):
 def tap(n):
     x,y,X,Y=bounds(n);adb("shell","input","tap",str((x+X)//2),str((y+Y)//2))
 tap(find(lambda n:n.get("content-desc")=="Чат Easy CI" or n.get("text")=="Easy CI"))
-msg=find(lambda n:n.get("text")=="Smoke test")
+find(lambda n:n.get("class")=="android.widget.EditText")
+msg=find(lambda n:n.get("text")=="Smoke test" and n.get("long-clickable")=="true")
 assert msg.get("class")=="android.widget.TextView",msg.attrib
 assert msg.get("long-clickable")=="true",msg.attrib
+x,y,X,Y=bounds(msg)
+assert X-x>=45 and Y-y>=15, msg.attrib
 editor=find(lambda n:n.get("class")=="android.widget.EditText")
 tap(editor)
 adb("shell","input","text","EasyCI")
@@ -34,3 +37,9 @@ else:raise RuntimeError("System document picker did not become active")
 with open("android-picker.png","wb") as out:subprocess.run(["adb","exec-out","screencap","-p"],stdout=out,check=True)
 adb("shell","input","keyevent","4")
 find(lambda n:n.get("class")=="android.widget.EditText" and "EasyCI" in n.get("text",""))
+
+adb("shell","input","keyevent","4")
+tap(find(lambda n:n.get("content-desc")=="Файлы чата"))
+find(lambda n:n.get("content-desc")=="Список" or n.get("content-desc")=="Плитка")
+tap(find(lambda n:n.get("content-desc")=="Список" or n.get("content-desc")=="Плитка"))
+find(lambda n:n.get("text")=="+  Добавить файлы")

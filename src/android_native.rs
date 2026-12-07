@@ -34,16 +34,16 @@ fn snapshot(e:&Easy,limit:usize,file_limit:usize,active:bool)->Value{
     }else{(Vec::new(),false,String::new(),false)};
     let mut files=Vec::new();let mut files_older=false;
     if e.gallery{
-        for (peer,c) in &e.chats{for (i,m) in c.messages.iter().enumerate(){if matches!(&m.content,Content::File{..}){files.push((m.time,row(e,peer,i,m)));}}}
+        for (peer,c) in e.chats.iter().filter(|(id,_)|e.gallery_peer.as_ref().map_or(true,|p|p==*id)){for (i,m) in c.messages.iter().enumerate(){if matches!(&m.content,Content::File{..}){files.push((m.time,row(e,peer,i,m)));}}}
         files.sort_by_key(|(time,_)|std::cmp::Reverse(*time));files_older=files.len()>file_limit;files.truncate(file_limit);
     }
     let offer=e.offers.front().map(|o|json!({"peer":o.peer.who.name,"name":o.name,"len":o.len}));
-    json!({"selected":e.selected,"name":name,"online":connected,"devices":devices,"messages":messages,"older":older,"gallery":e.gallery,"files":files.into_iter().map(|(_,r)|r).collect::<Vec<_>>(),"files_older":files_older,"dark":e.dark,"device_name":e.name_edit,"background":e.background,"auto_accept":e.auto_accept,"unlimited":e.unlimited,"limit":e.limit,"status":e.status,"speed":e.speed_result,"offer":offer,"busy":e.pending_file.is_some(),"version":env!("CARGO_PKG_VERSION"),"active":active})
+    json!({"selected":e.selected,"name":name,"online":connected,"devices":devices,"messages":messages,"older":older,"gallery":e.gallery,"gallery_peer":e.gallery_peer,"files":files.into_iter().map(|(_,r)|r).collect::<Vec<_>>(),"files_older":files_older,"dark":e.dark,"device_name":e.name_edit,"background":e.background,"auto_accept":e.auto_accept,"unlimited":e.unlimited,"limit":e.limit,"status":e.status,"speed":e.speed_result,"offer":offer,"busy":e.pending_file.is_some(),"version":env!("CARGO_PKG_VERSION"),"active":active})
 }
 fn state_fingerprint(e:&Easy,limit:usize,file_limit:usize)->u64{
     use std::hash::{Hash,Hasher};
     let mut h=std::collections::hash_map::DefaultHasher::new();
-    e.selected.hash(&mut h);e.gallery.hash(&mut h);e.dark.hash(&mut h);e.name_edit.hash(&mut h);
+    e.selected.hash(&mut h);e.gallery.hash(&mut h);e.gallery_peer.hash(&mut h);e.dark.hash(&mut h);e.name_edit.hash(&mut h);
     e.background.hash(&mut h);e.auto_accept.hash(&mut h);e.unlimited.hash(&mut h);e.limit.hash(&mut h);file_limit.hash(&mut h);
     e.status.hash(&mut h);e.speed_result.hash(&mut h);e.pending_file.is_some().hash(&mut h);limit.hash(&mut h);
     if let Some(o)=e.offers.front(){o.peer.who.name.hash(&mut h);o.name.hash(&mut h);o.len.hash(&mut h);}
@@ -51,7 +51,7 @@ fn state_fingerprint(e:&Easy,limit:usize,file_limit:usize)->u64{
     for peer in keys{
         let c=&e.chats[peer];peer.hash(&mut h);c.peer.who.name.hash(&mut h);online(c).hash(&mut h);c.messages.len().hash(&mut h);
         if let Some(m)=c.messages.last(){m.time.hash(&mut h);m.summary().chars().take(80).collect::<String>().hash(&mut h);}
-        if e.gallery||e.selected.as_ref()==Some(peer){
+        if (e.gallery&&e.gallery_peer.as_ref().map_or(true,|p|p==peer))||e.selected.as_ref()==Some(peer){
             let start=if e.gallery{0}else{c.messages.len().saturating_sub(limit)};
             for m in &c.messages[start..]{
                 if e.gallery&&!matches!(m.content,Content::File{..})&&e.selected.as_ref()!=Some(peer){continue;}
@@ -85,7 +85,9 @@ fn act(e:&mut Easy,a:Value,limit:&mut usize,file_limit:&mut usize){
         },
         "pick"=>{if e.selected.as_ref()==Some(&key){e.pick_android(key);}},
         "voice"=>{if e.selected.as_ref()==Some(&key){e.voice(key);}},
-        "gallery"=>{e.gallery=a["value"].as_bool().unwrap_or(false);*file_limit=100;},
+        "gallery"=>{if a["value"].as_bool().unwrap_or(false){let scope=e.selected.clone();e.open_gallery(scope,false);}else{e.gallery=false;if e.gallery_from_home{e.selected=None;}e.gallery_peer=None;}*file_limit=100;},
+        "open_files"=>{if e.chats.contains_key(&key){e.selected=Some(key.clone());e.open_gallery(Some(key),true);*file_limit=100;}},
+        "file_chat"=>{e.gallery=false;e.gallery_peer=None;*limit=100;},
         "more_files"=>*file_limit=(*file_limit+100).min(100_000),
         "delete_chat"=>{if e.chats.contains_key(&key){e.delete_local(LocalAction::Chat(key));}},
         "delete"|"delete_file"|"retry"|"open_file"|"save_file"=>{
