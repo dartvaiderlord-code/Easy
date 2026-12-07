@@ -69,3 +69,5 @@ CI публикует только Easy.apk и easy.exe в артефактах.
 - Insets use Android system bars, actual native surface location and dimensions, with conservative startup fallback. Removed previous equality condition that could zero both insets.
 - While native editor is open the Rust composer is hidden, preserving layout. Native composer has an attachment button; tapping it closes the input and opens the same SAF picker through Rust. Image insertion supports Android IME commitContent (API 25+) and clipboard image URI paste. Images are staged privately, sent only on explicit send; max 8 images, 64 MiB each. Provider MIME/URI support varies; no external clipboard access in background.
 - Real-device keyboard, picker and image paste require verification. Networking unchanged.
+
+CI: emulator smoke test now injects a synthetic LAN text peer, opens its chat, checks native keyboard focus, types ASCII and opens the SAF picker via the native composer plus button. Captures screenshots. Rich image paste still needs a physical keyboard/provider test.

@@ -519,6 +519,15 @@ impl Easy {
                     });
                 }).response;
                 let click=ui.interact(response.rect,egui::Id::new(("device", &k)),egui::Sense::click());
+                #[cfg(target_os="android")]
+                {
+                    let marker=egui::Id::new(("device-layout-log",&k));
+                    if !ui.ctx().data(|d|d.get_temp::<bool>(marker).unwrap_or(false)){
+                        let center=response.rect.center()*ui.ctx().pixels_per_point();
+                        android_log(&format!("Device row at {},{}",center.x.round() as i32,center.y.round() as i32));
+                        ui.ctx().data_mut(|d|d.insert_temp(marker,true));
+                    }
+                }
                 if selected||click.hovered(){ui.painter().rect_stroke(response.rect,15.0,egui::Stroke::new(1.0,accent(self.dark)),egui::StrokeKind::Inside);}
                 if click.clicked(){self.group_selected=None;self.selected=Some(k);self.chat_search.clear();self.show_files=false;self.chat_menu=false;self.chat_filter_open=false;self.draft.clear();}
                 ui.add_space(3.0);

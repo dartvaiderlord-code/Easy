@@ -105,5 +105,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Android-startup-log
-          path: android-startup.log
+          path: |
+            android-startup.log
+            android-startup.png
+            android-keyboard.png
+            android-picker.png
+            android-activities.log
           if-no-files-found: ignore

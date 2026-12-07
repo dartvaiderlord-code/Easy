@@ -18,3 +18,16 @@ adb shell dumpsys activity activities > android-activities.log
 # Verify the app process, Rust UI marker, and a real activity record.
 grep -E 'ActivityRecord.*org.easy.lan/.EasyActivity' android-activities.log
 adb exec-out screencap -p > android-startup.png
+
+# Test the real Rust chat UI and native input channel with a local synthetic peer.
+adb forward tcp:45872 tcp:45871
+python3 - <<'PY'
+import socket,struct,json,uuid
+packet=json.dumps({"magic":"easy-lan-v1","who":{"id":str(uuid.uuid4()),"name":"Easy CI"},"body":{"Text":"Smoke test"}}).encode()
+with socket.create_connection(("127.0.0.1",45872),timeout=10) as s:
+    s.sendall(struct.pack(">I",len(packet))+packet)
+    assert s.recv(1)==b"\x01"
+PY
+sleep 3
+python3 android/ui_smoke.py
+adb forward --remove tcp:45872

@@ -84,6 +84,7 @@ public final class EasyActivity extends NativeActivity {
     public void easyComposer(String key,String initial,String geometry,String dark){
         runOnUiThread(()->{
             updateSafeArea();composerDark="1".equals(dark);
+            if(!key.isEmpty()&&!geometry.isEmpty())android.util.Log.i("EasyComposer","layout="+geometry+" safe="+safeTop+","+safeBottom+" height="+surfaceHeight);
             if(key.isEmpty()){closeComposer();return;}
             synchronized(this){if(!key.equals(composerKey)){closeComposer();discardStaged();editorGeneration++;composerKey=key;composerSnapshot=initial;composerSend=false;composerPick=false;}}
         });
@@ -162,6 +163,7 @@ public final class EasyActivity extends NativeActivity {
             try{
                 popup.showAtLocation(anchor,android.view.Gravity.BOTTOM|android.view.Gravity.CENTER_HORIZONTAL,0,0);
                 composerOpen=true;
+                android.util.Log.i("EasyComposer","Native editor opened");
                 edit.setFocusableInTouchMode(true);edit.requestFocus();
                 edit.postDelayed(()->{if(!popup.isShowing())return;android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);edit.requestFocus();imm.showSoftInput(edit,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);android.util.Log.i("EasyComposer","Native editor focused="+edit.hasFocus());},150);
             }catch(Exception e){android.util.Log.e("EasyComposer","Open input failed",e);closeComposer();}
@@ -456,6 +458,7 @@ public final class EasyActivity extends NativeActivity {
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivityForResult(intent, PICK);
+                android.util.Log.i("EasyComposer","Document picker requested");
             } catch (Exception e) { end(request, null, e.toString()); }
         });
     }
