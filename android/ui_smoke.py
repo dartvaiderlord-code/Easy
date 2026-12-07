@@ -33,6 +33,13 @@ def tap_node(description=None,clazz=None):
                 x1,y1,x2,y2=map(int,re.findall(r"\d+",node.get("bounds","")))
                 tap((x1+x2)//2,(y1+y2)//2);return
         time.sleep(1)
+    # Android can omit a non-focusable popup from accessibility dumps.
+    # Fall back to its actual measured screen coordinates and still verify behavior.
+    if description=="Прикрепить файл" or clazz=="android.widget.EditText":
+        x,y,w,h=map(int,wait_log(r"Composer bounds=(\d+),(\d+),(\d+),(\d+)","EasyComposer"))
+        if w>0 and h>0:
+            tap(x+h//2 if description else x+w//2,y+h//2)
+            return
     raise RuntimeError("Missing native widget "+str(description or clazz))
 wait_log(r"(Native editor opened)","EasyComposer")
 tap_node(description="Прикрепить файл")
@@ -42,6 +49,7 @@ adb("shell","input","keyevent","4")
 time.sleep(2)
 tap_node(clazz="android.widget.EditText")
 wait_log(r"(Native editor focused=true)","EasyComposer")
+wait_log(r"(IME=1 composerY=\d+)","EasyComposer")
 adb("shell","input","text","EasyCI")
 time.sleep(1)
 with open("android-keyboard.png","wb") as out:

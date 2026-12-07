@@ -1,14 +1,17 @@
 use eframe::egui::{self, Color32, Pos2, Stroke, Vec2};
 use std::{collections::{HashMap,VecDeque},path::{Path,PathBuf},sync::mpsc};
 use crate::media::{self,Kind};
+pub fn outgoing(dark:bool)->Color32 {if dark {Color32::from_rgb(48,86,57)} else {Color32::from_rgb(215,239,174)}}
+pub fn outgoing_ink(dark:bool)->Color32 {if dark {Color32::from_rgb(239,249,238)} else {Color32::from_rgb(36,54,24)}}
+pub fn send_fill(dark:bool)->Color32 {if dark {Color32::from_rgb(59,112,65)} else {Color32::from_rgb(194,229,129)}}
 pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let (rect,response)=ui.allocate_exact_size(Vec2::new(42.0,40.0),if enabled {egui::Sense::click()} else {egui::Sense::hover()});
     let v=if !enabled {&ui.visuals().widgets.noninteractive} else {ui.style().interact(&response)};
     let p=ui.painter();
     let dark=ui.visuals().dark_mode;
-    let bg=if name=="send" {Color32::from_rgb(255,221,61)} else if response.hovered() {if dark {Color32::from_rgb(75,75,79)} else {Color32::from_rgb(225,229,234)}} else if dark {Color32::from_rgb(60,60,64)} else {Color32::from_rgb(237,239,243)};
+    let bg=if name=="send" {send_fill(dark)} else if response.hovered() {if dark {Color32::from_rgb(75,75,79)} else {Color32::from_rgb(225,229,234)}} else if dark {Color32::from_rgb(60,60,64)} else {Color32::from_rgb(237,239,243)};
     p.circle_filled(rect.center(),19.0,bg);
-    let color=if name=="send" {Color32::from_rgb(29,34,19)} else if dark {Color32::from_rgb(230,234,240)} else {v.fg_stroke.color};
+    let color=if name=="send" {outgoing_ink(dark)} else if dark {Color32::from_rgb(230,234,240)} else {v.fg_stroke.color};
     let c=rect.center();
     let at=|x:f32,y:f32| c+Vec2::new(x,y);
     let stroke=Stroke::new(1.8,color);
@@ -41,16 +44,19 @@ pub struct InlineCache {
     entries: HashMap<PathBuf,Thumb>, order: VecDeque<PathBuf>,
     tx:mpsc::Sender<(PathBuf,Option<media::Preview>)>, rx:mpsc::Receiver<(PathBuf,Option<media::Preview>)>,
     active:usize,
+    animation_delay:Option<std::time::Duration>,
     #[cfg(target_os="android")]
     video_pending:Vec<(PathBuf,PathBuf,std::time::Instant)>,
 }
 impl InlineCache {
-    pub fn new()->Self {let(tx,rx)=mpsc::channel();Self{entries:HashMap::new(),order:VecDeque::new(),tx,rx,active:0,#[cfg(target_os="android")] video_pending:Vec::new()}}
+    pub fn new()->Self {let(tx,rx)=mpsc::channel();Self{entries:HashMap::new(),order:VecDeque::new(),tx,rx,active:0,animation_delay:None,#[cfg(target_os="android")] video_pending:Vec::new()}}
     fn insert_result(&mut self,ctx:&egui::Context,path:PathBuf,img:Option<media::Preview>) {
         if !self.entries.contains_key(&path) {return;}
         let v=match img{
             Some(media::Preview::Still(img))=>Thumb::Ready(ctx.load_texture(format!("inline:{}",path.display()),color_image(&img),egui::TextureOptions::LINEAR)),
             Some(media::Preview::Animated(frames))=>{
+                #[cfg(target_os="android")]
+                crate::android_log(&format!("Animated preview: {} frames, {} ms",frames.len(),frames.last().map(|f|f.1).unwrap_or(0)));
                 let texture=ctx.load_texture(format!("gif:{}",path.display()),color_image(&frames[0].0),egui::TextureOptions::LINEAR);
                 Thumb::Animated{texture,frames,start:std::time::Instant::now(),index:0}
             },
@@ -58,7 +64,9 @@ impl InlineCache {
         };
         self.entries.insert(path,v);
     }
+    pub fn next_animation_delay(&self)->Option<std::time::Duration>{self.animation_delay}
     pub fn poll(&mut self,ctx:&egui::Context) {
+        self.animation_delay=None;
         while let Ok((path,img))=self.rx.try_recv() {self.active=self.active.saturating_sub(1);self.insert_result(ctx,path,img);}
         #[cfg(target_os="android")]
         {
@@ -122,7 +130,9 @@ impl InlineCache {
             let elapsed=(start.elapsed().as_millis() as u64)%total;
             let next=frames.partition_point(|f|f.1<=elapsed).min(frames.len()-1);
             if *index!=next{texture.set(color_image(&frames[next].0),egui::TextureOptions::LINEAR);*index=next;}
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis((frames[next].1-elapsed).max(1)));
+            let delay=std::time::Duration::from_millis((frames[next].1-elapsed).max(8));
+            self.animation_delay=Some(self.animation_delay.map_or(delay,|d|d.min(delay)));
+            ui.ctx().request_repaint_after(delay);
         }
         let p=ui.painter();
         if let Some(Thumb::Ready(t)|Thumb::Animated{texture:t,..})=self.entries.get(path) {
@@ -151,7 +161,7 @@ pub fn device_kind(name:&str)->u8 {
 pub fn device(ui:&mut egui::Ui,name:&str,size:f32) {
     let (r,_)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::hover());
     let p=ui.painter();let center=r.center();let k=device_kind(name);let q=size/44.0;
-    let colors=[Color32::from_rgb(97,83,41),Color32::from_rgb(62,65,70),Color32::from_rgb(74,76,80),Color32::from_rgb(84,75,47)];
+    let colors=[Color32::from_rgb(65,91,57),Color32::from_rgb(62,65,70),Color32::from_rgb(74,76,80),Color32::from_rgb(59,80,54)];
     p.circle_filled(center,size*0.49,colors[k as usize]);
     let stroke=Stroke::new(1.9*q,Color32::from_rgb(239,242,235));
     let at=|x:f32,y:f32|center+Vec2::new(x*q,y*q);
@@ -164,7 +174,7 @@ pub fn device(ui:&mut egui::Ui,name:&str,size:f32) {
 }
 pub fn presence(ui:&mut egui::Ui,online:bool) {
     ui.horizontal(|ui|{
-        let color=if online {Color32::from_rgb(103,217,113)}else{Color32::from_rgb(146,153,163)};
+        let color=if online {if ui.visuals().dark_mode{Color32::from_rgb(115,215,119)}else{Color32::from_rgb(39,125,49)}}else{Color32::from_rgb(146,153,163)};
         let (r,_)=ui.allocate_exact_size(Vec2::splat(8.0),egui::Sense::hover());ui.painter().circle_filled(r.center(),3.4,color);
         ui.label(egui::RichText::new(if online {"В сети"}else{"Не в сети"}).size(12.0).color(color));
     });

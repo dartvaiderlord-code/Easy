@@ -4,7 +4,7 @@ pub enum Kind { Photo, Video, Audio, File }
 impl Kind {
     pub fn from_name(name: &str) -> Self {
         match Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-            "jpg" | "jpeg" | "png" | "gif" => Self::Photo,
+            "jpg" | "jpeg" | "png" | "gif" | "webp" => Self::Photo,
             "mp4" | "m4v" | "webm" | "mkv" | "mov" | "avi" | "3gp" => Self::Video,
             "mp3" | "wav" | "m4a" | "aac" | "ogg" | "flac" | "opus" => Self::Audio,
             _ => Self::File,
@@ -36,14 +36,25 @@ mod tests {
 pub enum Preview { Still(image::RgbaImage), Animated(Vec<(image::RgbaImage,u64)>) }
 pub fn preview(path:&Path)->Result<Preview,Box<dyn std::error::Error>>{
     use image::{AnimationDecoder,ImageDecoder};
-    if image::ImageReader::open(path)?.with_guessed_format()?.format()!=Some(image::ImageFormat::Gif) {
-        return Ok(Preview::Still(image(path,360)?));
-    }
-    if std::fs::metadata(path)?.len()>32*1024*1024{return Err("GIF too large".into());}
-    let mut decoder=image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(path)?))?;
+    let format=image::ImageReader::open(path)?.with_guessed_format()?.format();
+    if std::fs::metadata(path)?.len()>32*1024*1024{return Err("Preview too large".into());}
     let mut limits=image::Limits::default();
     limits.max_image_width=Some(2048);limits.max_image_height=Some(2048);limits.max_alloc=Some(32*1024*1024);
-    decoder.set_limits(limits)?;
+    let input=std::io::BufReader::new(std::fs::File::open(path)?);
+    let decoded=match format{
+        Some(image::ImageFormat::Gif)=>{
+            let mut decoder=image::codecs::gif::GifDecoder::new(input)?;
+            decoder.set_limits(limits)?;
+            decoder.into_frames()
+        },
+        Some(image::ImageFormat::WebP)=>{
+            let mut decoder=image::codecs::webp::WebPDecoder::new(input)?;
+            if !decoder.has_animation(){return Ok(Preview::Still(image(path,360)?));}
+            decoder.set_limits(limits)?;
+            decoder.into_frames()
+        },
+        _=>return Ok(Preview::Still(image(path,360)?)),
+    };
     const BUDGET:usize=3*1024*1024;
     const MAX_FRAMES:usize=180;
     let mut frames:Vec<(image::RgbaImage,u64)>=Vec::new();
@@ -51,7 +62,7 @@ pub fn preview(path:&Path)->Result<Preview,Box<dyn std::error::Error>>{
     let mut side=240u32;
     let mut stride=1usize;
     let mut bytes=0usize;
-    for (i,frame) in decoder.into_frames().enumerate(){
+    for (i,frame) in decoded.enumerate(){
         let frame=frame?;
         let (n,d)=frame.delay().numer_denom_ms();
         total=total.saturating_add((n as u64/d.max(1) as u64).clamp(20,10000));
@@ -113,6 +124,7 @@ mod gif_tests{
     }
     #[test] fn animated_preview(){
         assert_eq!(Kind::from_name("ANIMATION.GIF"),Kind::Photo);
+        assert_eq!(Kind::from_name("ANIMATION.WEBP"),Kind::Photo);
         let p=std::env::temp_dir().join(format!("{}.gif",uuid::Uuid::new_v4()));
         {
             let mut e=image::codecs::gif::GifEncoder::new(std::fs::File::create(&p).unwrap());

@@ -55,6 +55,14 @@ struct Easy {
     #[cfg(target_os="android")]
     composer_height: f32,
     #[cfg(target_os="android")]
+    composer_y: Option<f32>,
+    #[cfg(target_os="android")]
+    composer_ime: bool,
+    #[cfg(target_os="android")]
+    composer_reveal: bool,
+    #[cfg(target_os="android")]
+    repaint_timer: std::sync::mpsc::SyncSender<Instant>,
+    #[cfg(target_os="android")]
     composer_open: bool,
     #[cfg(target_os="android")]
     composer_staged: usize,
@@ -128,6 +136,14 @@ impl Easy {
             composer_surface_height:0,
             #[cfg(target_os="android")]
             composer_height:52.0,
+            #[cfg(target_os="android")]
+            composer_y:None,
+            #[cfg(target_os="android")]
+            composer_ime:false,
+            #[cfg(target_os="android")]
+            composer_reveal:false,
+            #[cfg(target_os="android")]
+            repaint_timer:android_repaint_timer(cc.egui_ctx.clone()),
             #[cfg(target_os="android")]
             composer_open:false,
             #[cfg(target_os="android")]
@@ -289,7 +305,7 @@ impl Easy {
             for e in &g.messages {
                 let mine = own.as_ref().map(|n|n.id==e.sender.id).unwrap_or(false);
                 ui.with_layout(if mine { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) }, |ui| {
-                    let fill = if mine { if self.dark {Color32::from_rgb(68,61,34)} else {Color32::from_rgb(255,242,174)} } else {ui.visuals().widgets.inactive.bg_fill};
+                    let fill = if mine { chat_ui::outgoing(self.dark) } else {ui.visuals().widgets.inactive.bg_fill};
                     egui::Frame::new().fill(fill).corner_radius(12).inner_margin(10).show(ui, |ui| {
                         ui.set_max_width((ui.available_width()*0.8).max(70.0));
                         ui.vertical(|ui| {
@@ -504,12 +520,12 @@ impl Easy {
         let query=self.search.trim().to_lowercase();
         let mut keys:Vec<_>=self.chats.keys().filter(|k|self.chats[*k].peer.who.name.to_lowercase().contains(&query)).cloned().collect();
         keys.sort_by_key(|k|(!online(&self.chats[k]),std::cmp::Reverse(self.chats[k].messages.last().map(|m|m.time).unwrap_or(0)),self.chats[k].peer.who.name.to_lowercase()));
-        egui::ScrollArea::vertical().show(ui,|ui|{
+        egui::ScrollArea::vertical().drag_to_scroll(true).show(ui,|ui|{
             if keys.is_empty(){ui.label(RichText::new(if query.is_empty(){"Поиск устройств…"}else{"Нет совпадений"}).weak());}
             for k in keys{
                 let c=&self.chats[&k];let connected=online(c);let selected=self.selected.as_ref()==Some(&k);
                 let subtitle:String=c.messages.last().map(|m|m.summary().chars().take(38).collect()).unwrap_or_default();
-                let color=if selected {if self.dark{Color32::from_rgb(66,57,30)}else{Color32::from_rgb(231,241,199)}} else if self.dark{Color32::from_rgb(48,48,51)}else{Color32::from_rgb(240,242,245)};
+                let color=if selected {if self.dark{Color32::from_rgb(44,68,49)}else{Color32::from_rgb(225,242,203)}} else if self.dark{Color32::from_rgb(48,48,51)}else{Color32::from_rgb(240,242,245)};
                 let frame=egui::Frame::new().fill(color).corner_radius(15).inner_margin(10);
                 let response=frame.show(ui,|ui|{
                     ui.set_min_width((ui.available_width()-2.0).max(0.0));
@@ -833,7 +849,7 @@ impl Easy {
                 if chat_ui::icon(ui,"menu",true).clicked(){self.chat_menu=!self.chat_menu;}
             });
         });
-        ui.separator();
+        ui.add_space(6.0);
         if self.selected.is_none(){return;}
         if self.chat_menu{
             ui.horizontal_wrapped(|ui|{
@@ -856,12 +872,18 @@ impl Easy {
         let composer_space=self.composer_height;
         #[cfg(not(target_os="android"))]
         let composer_space=42.0;
-        let room = (ui.available_height() - (composer_space+12.0) - if self.progress.contains_key(&id) {24.0}else{0.0}).max(24.0);
+        let room = (ui.available_height() - (composer_space+12.0) - if self.progress.contains_key(&id) {24.0}else{0.0}).max(1.0);
+        #[cfg(target_os="android")]
+        let room=if let Some(y)=self.composer_y {
+            room.min((ui.ctx().screen_rect().min.y+y-ui.cursor().min.y-8.0-if self.progress.contains_key(&id){24.0}else{0.0}).max(1.0))
+        }else{room};
+        #[cfg(target_os="android")]
+        let reveal=std::mem::take(&mut self.composer_reveal);
         let mut preview_request = None;
         let mut play_request = None;
         let mut file_request:Option<(String,PathBuf)>=None;
         let mut retry_file = None;
-        egui::ScrollArea::vertical().id_salt(&id).max_height(room).min_scrolled_height(room).auto_shrink([false,false]).stick_to_bottom(true).show(ui, |ui| {
+        egui::ScrollArea::vertical().drag_to_scroll(true).id_salt(&id).max_height(room).min_scrolled_height(room).auto_shrink([false,false]).stick_to_bottom(true).show(ui, |ui| {
             if let Some(c) = self.chats.get(&id) {
                 if c.messages.is_empty() { ui.label(RichText::new("Начните диалог").weak()); }
                 for message in &c.messages {
@@ -884,8 +906,8 @@ impl Easy {
                         }
                     };
                     ui.with_layout(layout, |ui| {
-                        let fill=if mine{Color32::from_rgb(255,221,61)}else if self.dark{Color32::from_rgb(67,67,71)}else{Color32::from_rgb(234,237,242)};
-                        let ink=if mine{Color32::from_rgb(28,38,19)}else if self.dark{Color32::from_rgb(237,240,245)}else{Color32::from_rgb(28,34,43)};
+                        let fill=if mine{chat_ui::outgoing(self.dark)}else if self.dark{Color32::from_rgb(67,67,71)}else{Color32::from_rgb(234,237,242)};
+                        let ink=if mine{chat_ui::outgoing_ink(self.dark)}else if self.dark{Color32::from_rgb(237,240,245)}else{Color32::from_rgb(28,34,43)};
                         let media=matches!(&message.content,Content::File{name,..} if matches!(Kind::from_name(name),Kind::Photo|Kind::Video));
                         let padding=if media{0.0}else{6.0};
                         let card=ui.allocate_ui_with_layout(egui::vec2(bubble_width+padding*2.0,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
@@ -958,6 +980,8 @@ impl Easy {
                     ui.add_space(2.0);
                 }
             }
+            #[cfg(target_os="android")]
+            if reveal{ui.scroll_to_cursor(Some(egui::Align::BOTTOM));}
         });
         if let Some(mid)=retry_file {
             if let Some(m)=self.chats.get_mut(&id).and_then(|c|c.messages.iter_mut().find(|m|m.id.as_deref()==Some(mid.as_str()))) {m.file_error=None;}
@@ -1027,13 +1051,18 @@ impl eframe::App for Easy {
                 if let Ok(state)=android_files::composer_read(app){
                     self.composer_bottom=state.bottom;
                     self.composer_top=state.top;self.composer_surface_height=state.height;
-                    if state.composer_height>0 {self.composer_height=(state.composer_height as f32/ctx.pixels_per_point().max(0.1)).max(32.0);}
+                    let scale=if state.surface_width>0{state.surface_width as f32/ctx.screen_rect().width().max(1.0)}else{ctx.pixels_per_point().max(0.1)};
+                    if state.composer_height>0 {self.composer_height=(state.composer_height as f32/scale).max(32.0);}
+                    self.composer_y=state.composer_y.filter(|y|*y>=0&&state.open).map(|y|y as f32/scale);
+                    if state.ime&&!self.composer_ime{self.composer_reveal=true;}
+                    self.composer_ime=state.ime;
                     self.composer_open=state.open;self.composer_staged=state.staged;
                     let pick=state.pick&&self.selected.as_ref()==Some(&state.key);
                     let voice=state.voice&&self.selected.as_ref()==Some(&state.key);
                     if self.selected.as_ref()==Some(&state.key){
                         self.draft=state.text;
                         if state.send{
+                            self.composer_reveal=true;
                             let text=std::mem::take(&mut self.draft);
                             let _=android_files::composer_clear(app,&state.key,&text);
                             if !text.trim().is_empty(){self.queue_text(&state.key,text);}
@@ -1080,16 +1109,17 @@ impl eframe::App for Easy {
                 }
                 (top.min(48.0),bottom.min(56.0))
             };
+            let bottom=if let Some(y)=self.composer_y {bottom.max((safe.height()-y-self.composer_height).max(0.0)).min((safe.height()-top-80.0).max(0.0))}else{bottom};
             let left=0.0;let right=0.0;
             let frame=egui::Frame::new().fill(ctx.style().visuals.panel_fill);
-            if top>0.0{egui::TopBottomPanel::top("android_status_inset").exact_height(top).frame(frame).show(ctx,|_|{});}
-            if bottom>0.0{egui::TopBottomPanel::bottom("android_navigation_inset").exact_height(bottom).frame(frame).show(ctx,|_|{});}
+            if top>0.0{egui::TopBottomPanel::top("android_status_inset").show_separator_line(false).exact_height(top).frame(frame).show(ctx,|_|{});}
+            if bottom>0.0{egui::TopBottomPanel::bottom("android_navigation_inset").show_separator_line(false).exact_height(bottom).frame(frame).show(ctx,|_|{});}
             safe.min += egui::vec2(left, top);
             safe.max -= egui::vec2(right, bottom);
         }
         let narrow = safe.width() < 620.0;
         if !narrow||self.selected.is_none(){
-            egui::TopBottomPanel::top("top").show(ctx,|ui|{
+            egui::TopBottomPanel::top("top").show_separator_line(false).show(ctx,|ui|{
                 ui.horizontal(|ui|{
                     if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
                     ui.heading(RichText::new("Easy").color(accent(self.dark)).size(25.0).strong());
@@ -1237,6 +1267,14 @@ impl eframe::App for Easy {
             if let Some(d) = decision { if let Some(o) = self.offers.pop_front() { let _ = o.reply.try_send(d); } }
         }
         #[cfg(target_os="android")]
+        {
+            // Explicit cross-thread wake: delayed repaint alone can be coalesced by Android.
+            let delay=self.inline_cache.next_animation_delay().unwrap_or(Duration::from_millis(if self.composer_ime{40}else{100}));
+            if self.composer_open||self.inline_cache.next_animation_delay().is_some(){
+                let _=self.repaint_timer.try_send(Instant::now()+delay.min(Duration::from_millis(if self.composer_ime{40}else{100})));
+            }
+        }
+        #[cfg(target_os="android")]
         if let Some(app)=&self.android_app{
             let enabled=!self.settings&&!self.gallery&&self.preview.is_none()&&self.offers.is_empty()&&self.pending_file.is_none()&&self.text_pending.is_none();
             let (key,geometry)=if enabled{
@@ -1256,7 +1294,7 @@ fn initials(name: &str) -> String { name.chars().filter(|c| c.is_alphanumeric())
 fn avatar_color(i: u8) -> Color32 {
     [Color32::from_rgb(65, 113, 169), Color32::from_rgb(53, 134, 106), Color32::from_rgb(133, 98, 167), Color32::from_rgb(156, 112, 52)][(i % 4) as usize]
 }
-fn accent(dark: bool) -> Color32 { if dark { Color32::from_rgb(246, 221, 78) } else { Color32::from_rgb(135, 105, 0) } }
+fn accent(dark: bool) -> Color32 { if dark { Color32::from_rgb(162,211,137) } else { Color32::from_rgb(55,105,38) } }
 fn apply_theme(ctx:&egui::Context,dark:bool){
     let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
     v.panel_fill=if dark{Color32::from_rgb(46,46,49)}else{Color32::from_rgb(247,247,245)};
@@ -1266,7 +1304,7 @@ fn apply_theme(ctx:&egui::Context,dark:bool){
     v.widgets.hovered.bg_fill=if dark{Color32::from_rgb(53,53,57)}else{Color32::from_rgb(220,225,230)};
     v.widgets.noninteractive.fg_stroke.color=if dark{Color32::from_rgb(174,184,197)}else{Color32::from_rgb(89,101,115)};
     v.extreme_bg_color=v.widgets.inactive.bg_fill;
-    v.selection.bg_fill=if dark{Color32::from_rgb(125,103,30)}else{Color32::from_rgb(255,230,119)};
+    v.selection.bg_fill=if dark{Color32::from_rgb(56,100,61)}else{Color32::from_rgb(201,232,153)};
     v.selection.stroke.color=accent(dark);
     for w in [&mut v.widgets.inactive,&mut v.widgets.hovered,&mut v.widgets.active]{w.corner_radius=egui::CornerRadius::same(12);}
     ctx.set_visuals(v);
@@ -1294,6 +1332,22 @@ fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
 pub fn desktop() -> eframe::Result<()> {
     let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Easy");
     eframe::run_native("Easy", eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 650.0]).with_min_inner_size([350.0, 450.0]), ..Default::default() }, Box::new(move |cc| Ok(Box::new(Easy::new(cc, base)))))
+}
+#[cfg(target_os="android")]
+fn android_repaint_timer(ctx:egui::Context)->std::sync::mpsc::SyncSender<Instant>{
+    let (tx,rx)=std::sync::mpsc::sync_channel::<Instant>(1);
+    std::thread::spawn(move||{
+        while let Ok(mut deadline)=rx.recv(){
+            loop{
+                match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())){
+                    Ok(next)=>deadline=deadline.min(next),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{ctx.request_repaint();break;},
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>return,
+                }
+            }
+        }
+    });
+    tx
 }
 #[cfg(target_os = "android")]
 #[no_mangle]
