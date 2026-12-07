@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Write, Seek, SeekFrom},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc::{self, SyncSender}, Arc, RwLock},
@@ -16,7 +16,7 @@ const HEADER_MAX: usize = 64 * 1024;
 const FILE_MAX: u64 = 64 * 1024 * 1024 * 1024;
 const TEXT_MAX: usize = 32 * 1024;
 const BLOCK: usize = 256 * 1024;
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Identity { pub id: String, pub name: String }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Peer { pub who: Identity, pub addr: IpAddr }
@@ -25,13 +25,15 @@ struct Beacon { magic: String, who: Identity }
 #[derive(Serialize, Deserialize)]
 struct Header { magic: String, who: Identity, body: Body }
 #[derive(Serialize, Deserialize)]
-enum Body { Text(String), QueuedText { id: String, text: String }, GroupText(crate::groups::Packet), SpeedTest { len: u64 }, File { name: String, len: u64 } }
+enum Body { Text(String), QueuedText { id: String, text: String }, GroupText(crate::groups::Packet), SpeedTest { len: u64 }, ResumeFile(crate::transfer::Spec), File { name: String, len: u64 } }
 pub enum Event {
     Seen(Peer),
     Message(Peer, String, bool),
     Delivery { peer: String, id: String, ok: bool },
     GroupDelivery { group: String, peer: String, id: String, ok: bool },
     SpeedResult { peer: String, result: Result<f64, String> },
+    FileResult { peer: String, id: String, group: Option<String>, outcome: crate::transfer::Outcome },
+    FileProgress { peer: String, id: String, done: u64, total: u64, mbps: f64 },
     Attachment { peer: Peer, name: String, path: PathBuf, len: u64, mine: bool },
     Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> },
     Progress { peer: String, done: u64, total: u64, mbps: f64 },
@@ -131,6 +133,9 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
             s.write_all(&[1])?;
             copy_stream(&mut s, io::sink(), len, 0, |_,_| {})?;
             s.write_all(&[1])?;
+        }
+        Body::ResumeFile(spec) => {
+            receive_resumable(&mut s, peer, spec, tx, dir, own, auto_accept)?;
         }
         Body::File { name, len } => {
             if !safe_name(&name) || len > FILE_MAX { return Err(invalid("Invalid file metadata")); }
@@ -255,6 +260,14 @@ impl Network {
             let _ = tx.send(Event::SpeedResult { peer: peer.who.name, result });
         });
     }
+    pub fn send_resumable(&self, peer: Peer, id: String, path: PathBuf, name: String, len: u64, group: Option<crate::groups::GroupInfo>, time: u64, limit: u32) {
+        let (who, tx) = (self.who.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let group_id = group.as_ref().map(|g|g.id.clone());
+            let outcome = send_resumable_inner(&who, &peer, &id, &path, &name, len, group, time, limit, &tx);
+            let _ = tx.send(Event::FileResult { peer: peer.who.id, id, group: group_id, outcome });
+        });
+    }
     pub fn rename(&mut self, dir: &Path, name: &str) -> io::Result<()> {
         let next = Identity { id: self.who.id.clone(), name: name.trim().to_owned() };
         if !valid(&next) { return Err(invalid("Invalid device name")); }
@@ -290,6 +303,111 @@ impl Network {
         });
     }
 }
+type ActiveTransfers = std::sync::Mutex<std::collections::HashSet<String>>;
+static ACTIVE_TRANSFERS: std::sync::OnceLock<ActiveTransfers> = std::sync::OnceLock::new();
+struct TransferGuard(String);
+impl Drop for TransferGuard {
+    fn drop(&mut self) { if let Some(set) = ACTIVE_TRANSFERS.get() { set.lock().unwrap().remove(&self.0); } }
+}
+fn receive_resumable(s: &mut TcpStream, peer: Peer, spec: crate::transfer::Spec, tx: &SyncSender<Event>, dir: &Path, own: &str, auto_accept: &AtomicBool) -> io::Result<()> {
+    use crate::{storage, transfer};
+    if Uuid::parse_str(&spec.id).is_err() || !safe_name(&spec.name) || spec.len > FILE_MAX || !transfer::valid_hash(&spec.hash) ||
+        spec.group.as_ref().map(|g| !g.valid(&peer.who.id,own)).unwrap_or(false) {
+        s.write_all(&[2])?; return Ok(());
+    }
+    let key = format!("{}_{}",peer.who.id,spec.id);
+    let active = ACTIVE_TRANSFERS.get_or_init(|| std::sync::Mutex::new(Default::default()));
+    if !active.lock().unwrap().insert(key.clone()) { return Err(invalid("Transfer already active")); }
+    let _guard = TransferGuard(key.clone());
+    fs::create_dir_all(dir)?;
+    let resume_dir = dir.with_file_name("partial");
+    fs::create_dir_all(&resume_dir)?;
+    let meta_path = resume_dir.join(format!("{key}.json"));
+    let part = resume_dir.join(format!("{key}.part"));
+    let dest = dir.join(format!("{key}_{}",spec.name));
+    if meta_path.exists() {
+        let old: transfer::Spec = storage::load(&meta_path)?;
+        if old != spec { s.write_all(&[2])?; return Ok(()); }
+    } else {
+        if !auto_accept.load(Ordering::Relaxed) {
+            let (reply, rx) = mpsc::sync_channel(1);
+            let name = match &spec.group { Some(g) => format!("{} · {}",g.name,spec.name), None => spec.name.clone() };
+            tx.try_send(Event::Offer { peer: peer.clone(), name, len: spec.len, reply }).map_err(|_| invalid("Receiver busy"))?;
+            match rx.recv_timeout(Duration::from_secs(90)) {
+                Ok(true) => {},
+                Ok(false) => { s.write_all(&[0])?; return Ok(()); },
+                Err(_) => return Err(invalid("Offer expired")),
+            }
+        }
+        storage::save(&meta_path,&spec)?;
+    }
+    let offset = if dest.exists() {
+        if fs::metadata(&dest)?.len() != spec.len || transfer::hash_file(&dest)? != spec.hash { s.write_all(&[2])?; return Ok(()); }
+        spec.len
+    } else { transfer::resume_offset(&part,spec.len)? };
+    s.write_all(&[1])?;
+    s.write_all(&offset.to_be_bytes())?;
+    if !dest.exists() {
+        let mut file = OpenOptions::new().create(true).append(true).open(&part)?;
+        let result = copy_stream(&mut *s, &mut file, spec.len-offset, 0, |done,mbps| emit(tx,Event::Progress { peer:peer.who.id.clone(),done:offset+done,total:spec.len,mbps }));
+        // Keep complete written blocks on failure. The next session uses the actual length.
+        file.sync_all()?;
+        result?;
+        drop(file);
+        if transfer::hash_file(&part)? != spec.hash {
+            fs::remove_file(&part)?;
+            s.write_all(&[2])?;
+            return Ok(());
+        }
+        fs::rename(&part,&dest)?;
+    }
+    let content = storage::Content::File { name:spec.name.clone(),path:dest,len:spec.len };
+    if let Some(group) = spec.group {
+        let packet = crate::groups::Packet { group,id:spec.id,text:spec.name,time:spec.time };
+        storage::put_group_file_inbox(&dir.with_file_name("inbox"),peer,packet,content)?;
+    } else {
+        let mut message = storage::Message::new(content,false);
+        message.id = Some(spec.id);
+        storage::put_inbox(&dir.with_file_name("inbox"),peer,message)?;
+    }
+    s.write_all(&[1])?;
+    Ok(())
+}
+fn send_resumable_inner(who: &Identity, peer: &Peer, id: &str, path: &Path, name: &str, len: u64, group: Option<crate::groups::GroupInfo>, time: u64, limit: u32, tx: &SyncSender<Event>) -> crate::transfer::Outcome {
+    use crate::transfer::{self, Outcome};
+    let mut file = match File::open(path) { Ok(f)=>f,Err(e)=>return Outcome::Paused(format!("Исходный файл: {e}")) };
+    if !safe_name(name) || len > FILE_MAX || file.metadata().map(|m|!m.is_file() || m.len()!=len).unwrap_or(true) {
+        return Outcome::Paused("Исходный файл изменён или недоступен".into());
+    }
+    let hash = match transfer::hash_file(path) { Ok(h)=>h,Err(e)=>return Outcome::Paused(e.to_string()) };
+    let spec = transfer::Spec { id:id.into(),name:name.into(),len,hash,group,time };
+    let run = (|| -> io::Result<Outcome> {
+        let mut s = connect(peer)?;
+        // Allow a slow device to hash the completed file before confirming.
+        s.set_read_timeout(Some(Duration::from_secs(600)))?;
+        send_header(&mut s,who.clone(),Body::ResumeFile(spec))?;
+        let mut status = [0]; s.read_exact(&mut status)?;
+        match status[0] {
+            0 => return Ok(Outcome::Paused("Получатель отклонил файл".into())),
+            2 => return Ok(Outcome::Paused("Метаданные передачи не совпадают".into())),
+            1 => {},
+            _ => return Err(invalid("Invalid resume response")),
+        }
+        let mut bytes=[0;8]; s.read_exact(&mut bytes)?;
+        let offset=u64::from_be_bytes(bytes);
+        if offset>len { return Ok(Outcome::Paused("Некорректная позиция докачки".into())); }
+        file.seek(SeekFrom::Start(offset))?;
+        emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset,total:len,mbps:0.0});
+        copy_stream(&mut file,&mut s,len-offset,limit,|done,mbps|emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset+done,total:len,mbps}))?;
+        s.read_exact(&mut status)?;
+        match status[0] {
+            1 => Ok(Outcome::Done),
+            2 => Ok(Outcome::Paused("Контрольная сумма не совпала; повторите передачу".into())),
+            _ => Err(invalid("Invalid file acknowledgement")),
+        }
+    })();
+    run.unwrap_or_else(|e|Outcome::Retry(e.to_string()))
+}
 fn connect(peer: &Peer) -> io::Result<TcpStream> {
     let s = TcpStream::connect_timeout(&SocketAddr::new(peer.addr, PORT), Duration::from_secs(5))?;
     s.set_nodelay(true)?;
@@ -319,6 +437,48 @@ mod tests {
         let data = vec![42; BLOCK * 3 + 17]; let mut out = Vec::new();
         copy_stream(&data[..], &mut out, data.len() as u64, 0, |_,_|{}).unwrap();
         assert_eq!(data, out);
+    }
+    #[test] fn resumes_over_tcp_after_disconnect() {
+        use crate::transfer::{Spec,hash_file};
+        use std::net::Shutdown;
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let data = vec![19u8; 2*1024*1024+23];
+        let source = root.join("source");
+        fs::write(&source,&data).unwrap();
+        let peer = Peer { who:Identity {id:Uuid::new_v4().to_string(),name:"sender".into()},addr:"127.0.0.1".parse().unwrap() };
+        let spec = Spec {id:Uuid::new_v4().to_string(),name:"test.bin".into(),len:data.len() as u64,hash:hash_file(&source).unwrap(),group:None,time:1};
+        let dir = root.join("received");
+        for attempt in 0..2 {
+            let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr=listener.local_addr().unwrap();
+            let (p,sp,d)=(peer.clone(),spec.clone(),dir.clone());
+            let worker=thread::spawn(move|| {
+                let (mut s,_)=listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let (tx,_rx)=mpsc::sync_channel(32);
+                receive_resumable(&mut s,p,sp,&tx,&d,"receiver",&AtomicBool::new(true))
+            });
+            let mut s=TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut status=[0];s.read_exact(&mut status).unwrap();assert_eq!(status,[1]);
+            let mut offset=[0;8];s.read_exact(&mut offset).unwrap();
+            let pos=u64::from_be_bytes(offset) as usize;
+            if attempt==0 {
+                assert_eq!(pos,0);
+                s.write_all(&data[..1024*1024]).unwrap();
+                s.shutdown(Shutdown::Both).unwrap();
+                assert!(worker.join().unwrap().is_err());
+            } else {
+                assert_eq!(pos,1024*1024);
+                s.write_all(&data[pos..]).unwrap();
+                s.read_exact(&mut status).unwrap();assert_eq!(status,[1]);
+                worker.join().unwrap().unwrap();
+            }
+        }
+        let dest=dir.join(format!("{}_{}_{}",peer.who.id,spec.id,spec.name));
+        assert_eq!(fs::read(dest).unwrap(),data);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test] fn tiny_and_empty_transfers() {
         let mut out = Vec::new();

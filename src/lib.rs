@@ -1,6 +1,7 @@
 mod net;
 mod storage;
 mod groups;
+mod transfer;
 mod media;
 #[cfg(target_os = "windows")]
 mod windows_media;
@@ -36,6 +37,8 @@ struct Easy {
     group_name: String, group_members: std::collections::HashSet<String>, group_draft: String,
     group_inflight: std::collections::HashSet<(String,String,String)>, group_retry: HashMap<(String,String),Instant>,
     speed_testing: bool, speed_result: String,
+    file_inflight: std::collections::HashSet<(String,String)>, file_retry: HashMap<(String,String),Instant>,
+    file_progress: HashMap<(String,String),(u64,u64,f64)>,
     #[cfg(target_os = "windows")]
     tray: Option<windows_tray::Tray>,
     #[cfg(target_os = "windows")]
@@ -74,6 +77,7 @@ impl Easy {
             inflight: HashMap::new(), retry: HashMap::new(),
             groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
             group_inflight: Default::default(), group_retry: HashMap::new(), speed_testing: false, speed_result: String::new(),
+            file_inflight: Default::default(), file_retry: HashMap::new(), file_progress: HashMap::new(),
             gallery: false, gallery_search: String::new(), gallery_kind: None, gallery_page: 0, thumbs: HashMap::new(),
             #[cfg(target_os = "windows")]
             recorder: None,
@@ -124,7 +128,7 @@ impl Easy {
         for (key, chat) in &self.chats {
             if !online(chat) || self.inflight.contains_key(key) ||
                 self.retry.get(key).map(|t| t.elapsed() < Duration::from_secs(5)).unwrap_or(false) { continue; }
-            if let Some(m) = chat.messages.iter().find(|m| m.mine && m.pending) {
+            if let Some(m) = chat.messages.iter().find(|m| m.mine && m.pending && matches!(&m.content,Content::Text(_))) {
                 if let (Some(id), Content::Text(text)) = (&m.id, &m.content) {
                     self.inflight.insert(key.clone(), id.clone());
                     net.send_queued(chat.peer.clone(), id.clone(), text.clone());
@@ -137,17 +141,17 @@ impl Easy {
             Ok(()) => true, Err(e) => { self.status = format!("Группы: {e}"); false }
         }
     }
-    fn receive_group(&mut self, peer: net::Peer, packet: groups::Packet) -> bool {
+    fn receive_group(&mut self, peer: net::Peer, packet: groups::Packet, file: Option<Content>) -> bool {
         let Some(net) = &self.net else { return false; };
         if !packet.valid(&peer.who.id, &net.who.id) { return true; }
         let existing = self.groups.iter().position(|g| g.info.id == packet.group.id);
         if let Some(i) = existing {
             if !self.groups[i].info.same_members(&packet.group) { return true; }
             if self.groups[i].messages.iter().any(|e| e.packet.id == packet.id && e.sender.id == peer.who.id) { return true; }
-            self.groups[i].messages.push(groups::Entry { packet, sender: peer.who, pending: vec![] });
+            self.groups[i].messages.push(groups::Entry { packet, sender: peer.who, pending: vec![], file, file_errors: Default::default() });
             if self.save_groups() { true } else { self.groups[i].messages.pop(); false }
         } else {
-            self.groups.push(groups::Group { info: packet.group.clone(), messages: vec![groups::Entry { packet, sender: peer.who, pending: vec![] }] });
+            self.groups.push(groups::Group { info: packet.group.clone(), messages: vec![groups::Entry { packet, sender: peer.who, pending: vec![], file, file_errors: Default::default() }] });
             if self.save_groups() { true } else { self.groups.pop(); false }
         }
     }
@@ -157,6 +161,7 @@ impl Easy {
         for (g,p,_) in &self.group_inflight { busy.insert((g.clone(),p.clone())); }
         for g in &self.groups {
             for e in &g.messages {
+                if e.file.is_some() { continue; }
                 for peer in &e.pending {
                     if self.group_inflight.len() >= 8 { return; }
                     let pair = (g.info.id.clone(),peer.clone());
@@ -217,6 +222,8 @@ impl Easy {
         let g = &self.groups[i];
         ui.label(RichText::new(format!("{} участников · {}",g.info.members.len(),g.info.members.iter().map(|m|m.name.as_str()).collect::<Vec<_>>().join(", "))).weak().small());
         let room = (ui.available_height()-84.0).max(40.0);
+        let mut action: Option<(String,PathBuf,u8)> = None;
+        let mut retry_file: Option<String> = None;
         egui::ScrollArea::vertical().id_salt(("group",&key)).max_height(room).stick_to_bottom(true).show(ui, |ui| {
             if g.messages.is_empty() { ui.label("Напишите сообщение: группа появится у участников после доставки."); }
             for e in &g.messages {
@@ -227,15 +234,61 @@ impl Easy {
                         ui.set_max_width((ui.available_width()*0.8).max(70.0));
                         ui.vertical(|ui| {
                             ui.label(RichText::new(&e.sender.name).strong().small());
-                            ui.add(egui::Label::new(&e.packet.text).wrap());
+                            if let Some(Content::File {name,path,len})=&e.file {
+                                ui.label(RichText::new(name).strong());
+                                ui.label(format!("{:.2} МБ",*len as f64/1e6));
+                                let kind=Kind::from_name(name);
+                                ui.horizontal_wrapped(|ui| {
+                                    if kind==Kind::Photo && ui.button("Смотреть").clicked() {action=Some((name.clone(),path.clone(),0));}
+                                    if matches!(kind,Kind::Audio|Kind::Video) && ui.button("▶").clicked() {action=Some((name.clone(),path.clone(),1));}
+                                    if ui.button(if cfg!(target_os="android") {"Сохранить как…"} else {"Папка"}).clicked() {action=Some((name.clone(),path.clone(),2));}
+                                });
+                                if mine {
+                                    for peer in &e.pending {
+                                        let who=g.info.members.iter().find(|m|&m.id==peer).map(|m|m.name.as_str()).unwrap_or("Устройство");
+                                        if let Some(error)=e.file_errors.get(peer) {ui.label(RichText::new(format!("{who}: {error}")).weak().small());}
+                                        else if let Some((done,total,mbps))=self.file_progress.get(&(peer.clone(),e.packet.id.clone())) {
+                                            ui.add(egui::ProgressBar::new(if *total==0 {1.0} else {*done as f32 / *total as f32}).text(format!("{who} · {:.1} Мбит/с",mbps)));
+                                        } else {ui.label(RichText::new(format!("{who}: ожидание")).weak().small());}
+                                    }
+                                    if !e.file_errors.is_empty() && ui.button("Повторить").clicked() {retry_file=Some(e.packet.id.clone());}
+                                }
+                            } else { ui.add(egui::Label::new(&e.packet.text).wrap()); }
                             if mine { ui.label(RichText::new(if e.pending.is_empty() {"Доставлено всем".into()} else {format!("Ожидают: {}",e.pending.len())}).weak().small()); }
                         });
                     });
                 });
             }
         });
+        if let Some(mid)=retry_file {
+            if let Some(e)=self.groups[i].messages.iter_mut().find(|e|e.packet.id==mid) {e.file_errors.clear();}
+            self.save_groups();
+        }
+        if let Some((name,path,what))=action {
+            match what {
+                0=>self.preview_image(ui.ctx(),name,path),
+                1=>self.play_media(name,path),
+                _=>{
+                    #[cfg(target_os="android")]
+                    self.export_android(&name,&path);
+                    #[cfg(not(target_os="android"))]
+                    if let Some(folder)=path.parent() {if let Err(e)=open_folder(folder) {self.status=e.to_string();}}
+                }
+            }
+        }
+        #[cfg(not(target_os="android"))]
+        {
+            let files: Vec<_>=ui.ctx().input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect());
+            if !files.is_empty() {self.send_files(&key,files);}
+        }
         let mut send = false;
         ui.horizontal(|ui| {
+            if ui.button("+").clicked() {
+                #[cfg(not(target_os="android"))]
+                if let Some(paths)=rfd::FileDialog::new().pick_files() {self.send_files(&key,paths);}
+                #[cfg(target_os="android")]
+                self.pick_android(key.clone());
+            }
             let width = (ui.available_width()-62.0).max(40.0);
             let input = ui.add_sized([width,40.0],egui::TextEdit::singleline(&mut self.group_draft).hint_text("Сообщение группе"));
             send = ui.button("➤").clicked() || (input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)));
@@ -248,7 +301,7 @@ impl Easy {
                 let info = self.groups[i].info.clone();
                 let pending = info.members.iter().filter(|m|m.id!=sender.id).map(|m|m.id.clone()).collect();
                 let packet = groups::Packet {group:info,id:uuid::Uuid::new_v4().to_string(),text:text.into(),time:groups::now()};
-                self.groups[i].messages.push(groups::Entry {packet,sender,pending});
+                self.groups[i].messages.push(groups::Entry {packet,sender,pending,file:None,file_errors:Default::default()});
                 if self.save_groups() { self.group_draft.clear(); } else {self.groups[i].messages.pop();}
             }
         }
@@ -261,7 +314,7 @@ impl Easy {
         items.sort_by_key(|(_, item)| item.message.time);
         for (path, item) in items {
             if let Some(packet) = item.group {
-                if self.receive_group(item.peer, packet) { let _ = std::fs::remove_file(path); }
+                if self.receive_group(item.peer, packet, match item.message.content { c @ Content::File { .. } => Some(c), _ => None }) { let _ = std::fs::remove_file(path); }
                 else { break; }
                 continue;
             }
@@ -322,6 +375,39 @@ impl Easy {
                         }
                     } else { self.group_retry.insert(pair,Instant::now()); }
                 }
+                Event::FileResult { peer, id, group, outcome } => {
+                    let key = (peer.clone(),id.clone());
+                    self.file_inflight.remove(&key);
+                    self.file_progress.remove(&key);
+                    let (done,paused) = match outcome {
+                        transfer::Outcome::Done => (true,None),
+                        transfer::Outcome::Paused(e) => (false,Some(e)),
+                        transfer::Outcome::Retry(e) => { self.status = format!("Передача прервана, повторим: {e}"); self.file_retry.insert(key.clone(),Instant::now()); (false,None) },
+                    };
+                    if done || paused.is_some() {
+                        if let Some(gid) = group {
+                            if let Some(i) = self.groups.iter().position(|g|g.info.id==gid) {
+                                if let Some(j) = self.groups[i].messages.iter().position(|e|e.packet.id==id) {
+                                    let old = self.groups[i].messages[j].clone();
+                                    let e = &mut self.groups[i].messages[j];
+                                    if done { e.pending.retain(|p|p!=&peer); e.file_errors.remove(&peer); }
+                                    if let Some(error) = paused { e.file_errors.insert(peer.clone(),error); }
+                                    if !self.save_groups() { self.groups[i].messages[j]=old; self.file_retry.insert(key.clone(),Instant::now()); }
+                                }
+                            }
+                        } else if let Some(c) = self.chats.get_mut(&peer) {
+                            if let Some(i) = c.messages.iter().position(|m|m.id.as_deref()==Some(id.as_str()) && m.mine) {
+                                let old = c.messages[i].clone();
+                                if done { c.messages[i].pending=false; c.messages[i].file_error=None; }
+                                if let Some(error) = paused { c.messages[i].file_error=Some(error); }
+                                if !self.save_history() { if let Some(c)=self.chats.get_mut(&peer) { c.messages[i]=old; } self.file_retry.insert(key.clone(),Instant::now()); }
+                            }
+                        }
+                    }
+                }
+                Event::FileProgress { peer,id,done,total,mbps } => {
+                    self.file_progress.insert((peer,id),(done,total,mbps));
+                }
                 Event::SpeedResult { peer, result } => {
                     self.speed_testing = false;
                     self.speed_result = match result { Ok(v)=>format!("{} · {:.1} Мбит/с (TCP, 16 МиБ)",peer,v),Err(e)=>format!("{} · тест не удался: {}",peer,e) };
@@ -342,6 +428,7 @@ impl Easy {
         self.poll_inbox(ctx);
         self.dispatch_queue();
         self.dispatch_groups();
+        self.dispatch_files();
     }
     fn list(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -389,10 +476,68 @@ impl Easy {
             }
         });
     }
-    fn send_files(&mut self, id: &str, paths: Vec<PathBuf>) {
-        if let (Some(n), Some(c)) = (&self.net, self.chats.get(id)) {
-            if !online(c) { self.status = "Устройство не в сети".into(); return; }
-            n.send_files(c.peer.clone(), paths, if self.unlimited { 0 } else { self.limit });
+    fn send_files(&mut self, target: &str, paths: Vec<PathBuf>) {
+        let Some(net) = &self.net else { return; };
+        let sender = net.who.clone();
+        let mut attachments = Vec::new();
+        for path in paths {
+            let Some(name) = path.file_name().and_then(|v|v.to_str()).map(str::to_owned) else { continue; };
+            let Ok(meta) = std::fs::metadata(&path) else { self.status = "Файл недоступен".into(); continue; };
+            if !meta.is_file() || meta.len()>64*1024*1024*1024 { self.status = "Неподдерживаемый файл".into(); continue; }
+            attachments.push(Content::File { name,path,len:meta.len() });
+        }
+        if attachments.is_empty() { return; }
+        if let Some(i) = self.groups.iter().position(|g|g.info.id==target) {
+            let info = self.groups[i].info.clone();
+            let before = self.groups[i].messages.len();
+            for content in attachments {
+                let name = match &content {Content::File {name,..}=>name.clone(),_=>unreachable!()};
+                let packet = groups::Packet {group:info.clone(),id:uuid::Uuid::new_v4().to_string(),text:name,time:groups::now()};
+                let pending = info.members.iter().filter(|m|m.id!=sender.id).map(|m|m.id.clone()).collect();
+                self.groups[i].messages.push(groups::Entry {packet,sender:sender.clone(),pending,file:Some(content),file_errors:Default::default()});
+            }
+            if !self.save_groups() { self.groups[i].messages.truncate(before); }
+        } else if let Some(c) = self.chats.get_mut(target) {
+            let before = c.messages.len();
+            for content in attachments {
+                let mut m = Message::new(content,true);
+                m.id=Some(uuid::Uuid::new_v4().to_string()); m.pending=true;
+                c.messages.push(m);
+            }
+            if !self.save_history() { if let Some(c)=self.chats.get_mut(target) { c.messages.truncate(before); } }
+        }
+    }
+    fn dispatch_files(&mut self) {
+        let Some(net) = &self.net else { return; };
+        let limit=if self.unlimited {0} else {self.limit};
+        let ready=|k:&(String,String),retry:&HashMap<(String,String),Instant>| !retry.get(k).map(|t|t.elapsed()<Duration::from_secs(5)).unwrap_or(false);
+        let mut busy: std::collections::HashSet<_> = self.file_inflight.iter().map(|(p,_)|p.clone()).collect();
+        for (peer,c) in &self.chats {
+            if self.file_inflight.len()>=4 {return;}
+            if !online(c) || busy.contains(peer) {continue;}
+            for m in &c.messages {
+                if !m.mine || !m.pending || m.file_error.is_some() {continue;}
+                let (Some(id),Content::File {name,path,len})=(&m.id,&m.content) else {continue;};
+                let key=(peer.clone(),id.clone());
+                if !ready(&key,&self.file_retry) {continue;}
+                self.file_inflight.insert(key); busy.insert(peer.clone());
+                net.send_resumable(c.peer.clone(),id.clone(),path.clone(),name.clone(),*len,None,m.time,limit);
+                break;
+            }
+        }
+        for g in &self.groups {
+            for e in &g.messages {
+                let Some(Content::File {name,path,len})=&e.file else {continue;};
+                for peer in &e.pending {
+                    if self.file_inflight.len()>=4 {return;}
+                    if busy.contains(peer) || e.file_errors.contains_key(peer) {continue;}
+                    let Some(c)=self.chats.get(peer).filter(|c|online(c)) else {continue;};
+                    let key=(peer.clone(),e.packet.id.clone());
+                    if !ready(&key,&self.file_retry) {continue;}
+                    self.file_inflight.insert(key);busy.insert(peer.clone());
+                    net.send_resumable(c.peer.clone(),e.packet.id.clone(),path.clone(),name.clone(),*len,Some(g.info.clone()),e.packet.time,limit);
+                }
+            }
         }
     }
     fn preview_image(&mut self, ctx: &egui::Context, name: String, path: PathBuf) {
@@ -465,6 +610,17 @@ impl Easy {
                 }
                 None
             })).collect();
+            let own=self.net.as_ref().map(|n|n.who.id.as_str()).unwrap_or("");
+            for g in &self.groups {
+                for e in &g.messages {
+                    if let Some(Content::File {name,path,len})=&e.file {
+                        let kind=Kind::from_name(name);
+                        if self.gallery_kind.map_or(true,|v|v==kind) && (query.is_empty() || name.to_lowercase().contains(&query) || g.info.name.to_lowercase().contains(&query)) {
+                            rows.push((e.packet.time,g.info.name.clone(),name.clone(),path.clone(),*len,kind,e.sender.id==own));
+                        }
+                    }
+                }
+            }
             rows.sort_by(|a,b| b.0.cmp(&a.0));
             let pages = rows.len().div_ceil(12).max(1);
             self.gallery_page = self.gallery_page.min(pages - 1);
@@ -607,6 +763,7 @@ impl Easy {
         let room = (ui.available_height() - 115.0).max(40.0);
         let mut preview_request = None;
         let mut play_request = None;
+        let mut retry_file = None;
         #[cfg(target_os = "android")]
         let mut export_request = None;
         #[cfg(not(target_os = "android"))]
@@ -636,6 +793,16 @@ impl Easy {
                                     ui.vertical(|ui| {
                                         ui.label(RichText::new(name).strong());
                                         ui.label(RichText::new(format!("{:.2} МБ", *len as f64 / 1e6)).weak().small());
+                                        if message.mine && message.pending {
+                                            if let Some(error)=&message.file_error {
+                                                ui.label(RichText::new(error).weak().small());
+                                                if ui.button("Повторить").clicked() {retry_file=message.id.clone();}
+                                            } else if let Some(mid)=&message.id {
+                                                if let Some((done,total,mbps))=self.file_progress.get(&(id.clone(),mid.clone())) {
+                                                    ui.add(egui::ProgressBar::new(if *total==0 {1.0} else {*done as f32 / *total as f32}).text(format!("{:.1} Мбит/с",mbps)));
+                                                } else {ui.label(RichText::new("В очереди · докачка автоматически").weak().small());}
+                                            }
+                                        } else if message.mine {ui.label(RichText::new("Доставлено").weak().small());}
                                         let kind = Kind::from_name(name);
                                         ui.label(RichText::new(kind.label()).weak().small());
                                         if kind == Kind::Photo && ui.button("Посмотреть фото").clicked() { preview_request = Some((name.clone(), path.clone())); }
@@ -653,6 +820,10 @@ impl Easy {
                 }
             }
         });
+        if let Some(mid)=retry_file {
+            if let Some(m)=self.chats.get_mut(&id).and_then(|c|c.messages.iter_mut().find(|m|m.id.as_deref()==Some(mid.as_str()))) {m.file_error=None;}
+            self.save_history();
+        }
         if let Some((name, path)) = preview_request { self.preview_image(ui.ctx(), name, path); }
         if let Some((name, path)) = play_request { self.play_media(name,path); }
         #[cfg(target_os = "android")]
@@ -670,7 +841,7 @@ impl Easy {
             ui.add(egui::ProgressBar::new(if *total == 0 { 1.0 } else { *done as f32 / *total as f32 }).text(format!("{:.1} Мбит/с", mbps)));
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(connected, egui::Button::new("+")).clicked() {
+            if ui.button("+").clicked() {
                 #[cfg(not(target_os = "android"))]
                 if let Some(paths) = rfd::FileDialog::new().pick_files() { self.send_files(&id, paths); }
                 #[cfg(target_os = "android")]

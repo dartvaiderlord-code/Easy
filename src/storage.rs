@@ -10,10 +10,10 @@ impl Default for Settings {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Content { Text(String), File { name: String, path: PathBuf, len: u64 } }
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Message { pub content: Content, pub mine: bool, pub time: u64, #[serde(default)] pub id: Option<String>, #[serde(default)] pub pending: bool }
+pub struct Message { pub content: Content, pub mine: bool, pub time: u64, #[serde(default)] pub id: Option<String>, #[serde(default)] pub pending: bool, #[serde(default)] pub file_error: Option<String> }
 impl Message {
     pub fn new(content: Content, mine: bool) -> Self {
-        Self { content, mine, time: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(), id: None, pending: false }
+        Self { content, mine, time: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(), id: None, pending: false, file_error: None }
     }
     pub fn queued(text: String) -> Self {
         let mut m = Self::new(Content::Text(text), true);
@@ -35,6 +35,13 @@ pub fn put_group_inbox(dir: &Path, peer: Peer, packet: crate::groups::Packet) ->
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
     let mut message = Message::new(Content::Text(packet.text.clone()), false);
+    message.id = Some(packet.id.clone());
+    save(&path, &InboxItem { peer, message, group: Some(packet) })
+}
+pub fn put_group_file_inbox(dir: &Path, peer: Peer, packet: crate::groups::Packet, content: Content) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
+    let mut message = Message::new(content, false);
     message.id = Some(packet.id.clone());
     save(&path, &InboxItem { peer, message, group: Some(packet) })
 }

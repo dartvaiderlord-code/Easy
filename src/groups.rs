@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use crate::net::Identity;
 use std::collections::HashSet;
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct GroupInfo { pub id: String, pub name: String, pub members: Vec<Identity> }
 impl GroupInfo {
     pub fn valid(&self, sender: &str, recipient: &str) -> bool {
@@ -24,7 +24,7 @@ impl Packet {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Entry { pub packet: Packet, pub sender: Identity, pub pending: Vec<String> }
+pub struct Entry { pub packet: Packet, pub sender: Identity, pub pending: Vec<String>, #[serde(default)] pub file: Option<crate::storage::Content>, #[serde(default)] pub file_errors: std::collections::HashMap<String,String> }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Group { pub info: GroupInfo, pub messages: Vec<Entry> }
 pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() }
