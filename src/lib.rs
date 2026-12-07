@@ -21,10 +21,11 @@ use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::mpsc::{self, Re
 
 macro_rules! field {
     ($self:ident,$ui:ident,$value:ident,$hint:expr,$width:expr,$height:expr,$target:expr) => {{
+        let size=[$width,$height];
         #[cfg(target_os="android")]
-        { native_input::field($ui,&$self.$value,$hint,[$width,$height],$self.android_app.as_ref(),&mut $self.text_pending,$target) }
+        { native_input::field($ui,&$self.$value,$hint,size,$self.android_app.as_ref(),&mut $self.text_pending,$target) }
         #[cfg(not(target_os="android"))]
-        { $ui.add_sized([$width,$height],egui::TextEdit::singleline(&mut $self.$value).hint_text($hint)) }
+        { $ui.add_sized(size,egui::TextEdit::singleline(&mut $self.$value).hint_text($hint)) }
     }};
 }
 struct Chat { peer: Peer, seen: Option<Instant>, messages: Vec<Message> }
