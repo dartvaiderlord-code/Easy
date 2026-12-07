@@ -581,7 +581,16 @@ impl Easy {
         let query=self.search.trim().to_lowercase();
         let mut keys:Vec<_>=self.chats.keys().filter(|k|self.chats[*k].peer.who.name.to_lowercase().contains(&query)).cloned().collect();
         keys.sort_by_key(|k|(!online(&self.chats[k]),std::cmp::Reverse(self.chats[k].messages.last().map(|m|m.time).unwrap_or(0)),self.chats[k].peer.who.name.to_lowercase()));
-        egui::ScrollArea::vertical().drag_to_scroll(true).show(ui,|ui|{
+        let scroll=egui::ScrollArea::vertical();
+        #[cfg(not(target_os="android"))]
+        let scroll=scroll.drag_to_scroll(true);
+        #[cfg(target_os="android")]
+        let motion_id=egui::Id::new("device-list-kinetic");
+        #[cfg(target_os="android")]
+        let (motion,forced)=chat_ui::Kinetic::prepare(ui,motion_id,false);
+        #[cfg(target_os="android")]
+        let scroll=if let Some(offset)=forced{scroll.drag_to_scroll(false).vertical_scroll_offset(offset)}else{scroll.drag_to_scroll(false)};
+        let shown=scroll.show(ui,|ui|{
             if keys.is_empty(){ui.label(RichText::new(if query.is_empty(){"Поиск устройств…"}else{"Нет совпадений"}).weak());}
             for k in keys{
                 let c=&self.chats[&k];let connected=online(c);let selected=self.selected.as_ref()==Some(&k);
@@ -615,6 +624,10 @@ impl Easy {
                 ui.add_space(3.0);
             }
         });
+        #[cfg(target_os="android")]
+        motion.finish(ui.ctx(),motion_id,shown.inner_rect,shown.content_size.y,shown.state.offset.y);
+        #[cfg(not(target_os="android"))]
+        let _=shown;
     }
     fn send_files(&mut self, target: &str, paths: Vec<PathBuf>) {
         let Some(net) = &self.net else { return; };
@@ -947,7 +960,15 @@ impl Easy {
         let mut retry_file = None;
         #[cfg(target_os="android")]
         let mut select_text:Option<String>=None;
-        let scroll=egui::ScrollArea::vertical().drag_to_scroll(true).id_salt(("bounded-chat-v3",&id)).max_height(room).min_scrolled_height(0.0).auto_shrink([false,false]).stick_to_bottom(true);
+        let scroll=egui::ScrollArea::vertical().id_salt(("bounded-chat-v3",&id)).max_height(room).min_scrolled_height(0.0).auto_shrink([false,false]).stick_to_bottom(true);
+        #[cfg(not(target_os="android"))]
+        let scroll=scroll.drag_to_scroll(true);
+        #[cfg(target_os="android")]
+        let motion_id=egui::Id::new(("chat-kinetic-v3",&id));
+        #[cfg(target_os="android")]
+        let (motion,forced)=chat_ui::Kinetic::prepare(ui,motion_id,reveal);
+        #[cfg(target_os="android")]
+        let scroll=if let Some(offset)=forced{scroll.drag_to_scroll(false).stick_to_bottom(false).vertical_scroll_offset(offset)}else{scroll.drag_to_scroll(false)};
         let shown=scroll.show(ui, |ui| {
             let row_width=ui.available_width().min(chat_width).min(ui.clip_rect().right()-ui.max_rect().left()-4.0).max(1.0);
             ui.set_width(row_width);
@@ -1062,6 +1083,7 @@ impl Easy {
         });
         #[cfg(target_os="android")]
         {
+            motion.finish(ui.ctx(),motion_id,shown.inner_rect,shown.content_size.y,shown.state.offset.y);
             let view=shown.inner_rect;let screen=ui.ctx().screen_rect();
             let right=(view.right()-screen.left()).round() as i32;
             let width=screen.width().round() as i32;
@@ -1133,6 +1155,8 @@ impl eframe::App for Easy {
         #[cfg(target_os="android")]
         self.poll_native_text();
         self.inline_cache.poll(ctx);
+        #[cfg(target_os="android")]
+        ctx.data_mut(|d|d.insert_temp(egui::Id::new("easy-kinetic-active"),false));
         #[cfg(target_os="android")]
         {
             self.composer_rect=None;
@@ -1398,9 +1422,10 @@ impl eframe::App for Easy {
         #[cfg(target_os="android")]
         {
             // Explicit cross-thread wake: delayed repaint alone can be coalesced by Android.
+            let moving=ctx.data(|d|d.get_temp::<bool>(egui::Id::new("easy-kinetic-active")).unwrap_or(false));
             let delay=self.inline_cache.next_animation_delay().unwrap_or(Duration::from_millis(if self.composer_ime{40}else{100}));
-            if self.composer_open||self.inline_cache.next_animation_delay().is_some(){
-                let _=self.repaint_timer.try_send(Instant::now()+delay.min(Duration::from_millis(if self.composer_ime{40}else{100})));
+            if moving||self.composer_open||self.inline_cache.next_animation_delay().is_some(){
+                let _=self.repaint_timer.try_send(Instant::now()+delay.min(Duration::from_millis(if moving{16}else if self.composer_ime{40}else{100})));
             }
         }
         #[cfg(target_os="android")]

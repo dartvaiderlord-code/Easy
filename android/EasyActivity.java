@@ -44,6 +44,7 @@ public final class EasyActivity extends NativeActivity {
     private volatile int safeTop=0,safeBottom=0,surfaceHeight=0,composerHeight=0,surfaceWidth=0,composerY=-1,displayWidth=0,displayHeight=0,surfaceY=0;
     private volatile boolean imeVisible=false;
     private int lastLoggedIme=-1;
+    private android.app.AlertDialog selectionDialog;
     private void applySystemTheme(){
         android.view.Window w=getWindow();
         int bg=composerDark?0xff2e2e31:0xfff7f7f5;
@@ -119,7 +120,7 @@ public final class EasyActivity extends NativeActivity {
         safeBottom=Math.max(bottom,barSize("navigation_bar_height",24));
         composerY=rowTop;imeVisible=keyboard;
         int k=keyboard?1:0;
-        if(lastLoggedIme!=k){lastLoggedIme=k;android.util.Log.i("EasyComposer","IME="+k+" composerY="+rowTop+" surface="+surfaceHeight+" bottom="+safeBottom);}
+        if(lastLoggedIme!=k){lastLoggedIme=k;android.util.Log.i("EasyComposer","IME="+k+" composerY="+rowTop+" surface="+surfaceHeight+" bottom="+safeBottom+" display="+displayWidth+","+displayHeight);}
     }
     private int barSize(String name,int fallbackDp){
         int id=getResources().getIdentifier(name,"dimen","android");
@@ -134,13 +135,14 @@ public final class EasyActivity extends NativeActivity {
             composerDark=nextDark;
             applySystemTheme();
             if(!key.isEmpty()&&!geometry.isEmpty())android.util.Log.i("EasyComposer","layout="+geometry+" safe="+safeTop+","+safeBottom+" height="+surfaceHeight);
-            if(key.isEmpty()||!visible){closeComposer();return;}
+            if(key.isEmpty()||!visible||(selectionDialog!=null&&selectionDialog.isShowing())){closeComposer();return;}
             synchronized(this){if(!key.equals(composerKey)){closeComposer();discardStaged();editorGeneration++;composerKey=key;composerSnapshot=initial;composerSend=false;composerPick=false;composerVoice=false;}}
             if(composerPopup==null)showComposer(key,composerSnapshot,false);
         });
     }
     public void easySelectText(String text){
         runOnUiThread(()->{
+            closeComposer();
             android.widget.EditText field=new android.widget.EditText(this);
             field.setText(text);field.setTextSize(17);field.setKeyListener(null);
             field.setTextIsSelectable(true);field.setShowSoftInputOnFocus(false);
@@ -155,6 +157,8 @@ public final class EasyActivity extends NativeActivity {
                     if(start>=0&&end>=0&&start!=end)easyCopyText(text.substring(Math.min(start,end),Math.max(start,end)));
                     else easyCopyText(text);
                 }).setNegativeButton("Закрыть",null).create();
+            selectionDialog=dialog;
+            dialog.setOnDismissListener(d->selectionDialog=null);
             dialog.show();
             if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             field.requestFocus();field.post(()->{field.selectAll();});

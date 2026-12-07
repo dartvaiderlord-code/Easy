@@ -182,3 +182,65 @@ pub fn presence(ui:&mut egui::Ui,online:bool) {
 pub fn time_label(seconds:u64)->String {let m=(seconds/60)%1440;format!("{:02}:{:02}",m/60,m%60)}
 
 pub fn delivery(ui:&mut egui::Ui,pending:bool,color:Color32){let(r,_)=ui.allocate_exact_size(Vec2::new(16.0,12.0),egui::Sense::hover());let p=ui.painter();let c=r.center();let st=Stroke::new(1.4,color);if pending{p.circle_stroke(c,4.5,st);p.line(vec![c+Vec2::new(0.0,-3.0),c,c+Vec2::new(2.0,1.0)],st);}else{for x in [-3.0,3.0]{p.line(vec![c+Vec2::new(x-4.0,0.0),c+Vec2::new(x-1.0,3.0),c+Vec2::new(x+5.0,-4.0)],st);}}}
+
+#[cfg(target_os="android")]
+#[derive(Clone,Default)]
+pub struct Kinetic {
+    offset:f32,max:f32,viewport:Option<egui::Rect>,last:Option<Pos2>,
+    sample_time:f64,velocity:f32,fling:bool,dragged:bool,last_tick:f64,travel:f32,
+}
+#[cfg(target_os="android")]
+impl Kinetic {
+    pub fn prepare(ui:&egui::Ui,id:egui::Id,reveal:bool)->(Self,Option<f32>){
+        let mut st=ui.ctx().data(|d|d.get_temp::<Self>(id).unwrap_or_default());
+        let (now,pressed,released,down,pos)=ui.input(|i|(i.time,i.pointer.primary_pressed(),i.pointer.primary_released(),i.pointer.primary_down(),i.pointer.interact_pos()));
+        let mut forced=None;
+        if reveal{st.fling=false;st.last=None;st.offset=st.max;forced=Some(st.max);}
+        if pressed{
+            st.fling=false;st.velocity=0.0;st.dragged=false;st.travel=0.0;
+            st.last=pos.filter(|p|st.viewport.map_or(false,|r|r.contains(*p)));
+            st.sample_time=now;
+        }
+        if down{
+            if let (Some(last),Some(p))=(st.last,pos){
+                let dy=last.y-p.y;
+                let dt=(now-st.sample_time).clamp(0.008,0.12) as f32;
+                if dy.abs()>0.05{
+                    st.travel+=dy.abs();
+                    if st.travel>5.0{st.dragged=true;}
+                    if st.dragged{
+                        st.offset=(st.offset+dy).clamp(0.0,st.max);
+                        st.velocity=(st.velocity*0.25+dy/dt*0.75).clamp(-4500.0,4500.0);
+                        forced=Some(st.offset);
+                    }
+                    st.last=Some(p);st.sample_time=now;
+                }
+            }
+        }
+        if released{
+            if st.dragged&&now-st.sample_time<0.20&&st.velocity.abs()>45.0{
+                st.fling=true;st.last_tick=now;
+            }
+            st.last=None;st.dragged=false;
+        }
+        if st.fling&&!down{
+            let dt=(now-st.last_tick).clamp(0.0,0.05) as f32;
+            st.last_tick=now;
+            st.offset=(st.offset+st.velocity*dt).clamp(0.0,st.max);
+            st.velocity*=(-4.2*dt).exp();
+            forced=Some(st.offset);
+            if st.velocity.abs()<25.0||st.offset<=0.0||st.offset>=st.max{st.fling=false;}
+        }
+        if st.fling{
+            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("easy-kinetic-active"),true));
+            ui.ctx().request_repaint();
+        }
+        (st,forced)
+    }
+    pub fn finish(mut self,ctx:&egui::Context,id:egui::Id,rect:egui::Rect,content_height:f32,offset:f32){
+        self.viewport=Some(rect);
+        self.max=(content_height-rect.height()).max(0.0);
+        self.offset=offset.clamp(0.0,self.max);
+        ctx.data_mut(|d|d.insert_temp(id,self));
+    }
+}
