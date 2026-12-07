@@ -5,28 +5,19 @@ use serde_json::{json,Value};
 #[derive(serde::Deserialize,Default)]
 #[serde(default)]
 struct Commands {active:bool,stop:bool,actions:Vec<Value>}
-fn stamp(m:&Message)->String{
-    m.id.clone().unwrap_or_else(||{
-        use std::hash::{Hash,Hasher};
-        let mut h=std::collections::hash_map::DefaultHasher::new();
-        m.time.hash(&mut h);m.mine.hash(&mut h);m.summary().hash(&mut h);
-        if let Content::File{path,..}=&m.content{path.hash(&mut h);}
-        format!("{:016x}",h.finish())
-    })
-}
 fn row(e:&Easy,peer:&str,index:usize,m:&Message)->Value{
     let content=match &m.content{
         Content::Text(t)=>json!({"kind":"text","text":t}),
         Content::File{name,path,len}=>json!({"kind":match Kind::from_name(name){Kind::Photo=>"photo",Kind::Video=>"video",Kind::Audio=>"audio",Kind::File=>"file"},"name":name,"path":path,"len":len}),
     };
     let progress=m.id.as_ref().and_then(|id|e.file_progress.get(&(peer.to_owned(),id.clone()))).map(|(done,total,_)|if *total==0{100}else{((*done as u128*100/ *total as u128).min(100)) as u32});
-    json!({"peer":peer,"index":index,"stamp":stamp(m),"mine":m.mine,"time":m.time,"pending":m.pending,"error":m.file_error,"content":content,"progress":progress})
+    json!({"peer":peer,"index":index,"stamp":message_stamp(m),"mine":m.mine,"time":m.time,"pending":m.pending,"error":m.file_error,"content":content,"progress":progress})
 }
 fn snapshot(e:&Easy,limit:usize,file_limit:usize,active:bool)->Value{
     let mut keys:Vec<_>=e.chats.keys().collect();
     keys.sort_by_key(|k|(!online(&e.chats[*k]),std::cmp::Reverse(e.chats[*k].messages.last().map(|m|m.time).unwrap_or(0)),e.chats[*k].peer.who.name.to_lowercase()));
     let devices:Vec<_>=keys.into_iter().map(|k|{
-        let c=&e.chats[k];json!({"id":k,"name":c.peer.who.name,"online":online(c),"last":c.messages.last().map(|m|m.summary().chars().take(80).collect::<String>()).unwrap_or_default()})
+        let c=&e.chats[k];json!({"id":k,""name":c.peer.who.name,"icon":e.peer_icon(k,&c.peer.who.name),"online":online(c),"last":c.messages.last().map(|m|m.summary().chars().take(80).collect::<String>()).unwrap_or_default()})
     }).collect();
     let (messages,older,name,connected)=if let Some((id,c))=e.selected.as_ref().and_then(|id|e.chats.get(id).map(|c|(id,c))){
         let start=c.messages.len().saturating_sub(limit);
@@ -38,7 +29,7 @@ fn snapshot(e:&Easy,limit:usize,file_limit:usize,active:bool)->Value{
         files.sort_by_key(|(time,_)|std::cmp::Reverse(*time));files_older=files.len()>file_limit;files.truncate(file_limit);
     }
     let offer=e.offers.front().map(|o|json!({"peer":o.peer.who.name,"name":o.name,"len":o.len}));
-    json!({"selected":e.selected,"name":name,"online":connected,"devices":devices,"messages":messages,"older":older,"gallery":e.gallery,"gallery_peer":e.gallery_peer,"files":files.into_iter().map(|(_,r)|r).collect::<Vec<_>>(),"files_older":files_older,"dark":e.dark,"device_name":e.name_edit,"background":e.background,"auto_accept":e.auto_accept,"unlimited":e.unlimited,"limit":e.limit,"status":e.status,"speed":e.speed_result,"offer":offer,"busy":e.pending_file.is_some(),"version":env!("CARGO_PKG_VERSION"),"active":active})
+    json!({"selected":e.selected,"name":name,"icon":e.selected.as_ref().map(|id|e.peer_icon(id,&name)).unwrap_or(1),"online":connected,"devices":devices,"messages":messages,"older":older,"gallery":e.gallery,"gallery_peer":e.gallery_peer,"files":files.into_iter().map(|(_,r)|r).collect::<Vec<_>>(),"files_older":files_older,"dark":e.dark,"device_name":e.name_edit,"background":e.background,"auto_accept":e.auto_accept,"unlimited":e.unlimited,"limit":e.limit,"status":e.status,"speed":e.speed_result,"offer":offer,"busy":e.pending_file.is_some(),"version":env!("CARGO_PKG_VERSION"),"active":active})
 }
 fn state_fingerprint(e:&Easy,limit:usize,file_limit:usize)->u64{
     use std::hash::{Hash,Hasher};
@@ -49,14 +40,14 @@ fn state_fingerprint(e:&Easy,limit:usize,file_limit:usize)->u64{
     if let Some(o)=e.offers.front(){o.peer.who.name.hash(&mut h);o.name.hash(&mut h);o.len.hash(&mut h);}
     let mut keys:Vec<_>=e.chats.keys().collect();keys.sort();
     for peer in keys{
-        let c=&e.chats[peer];peer.hash(&mut h);c.peer.who.name.hash(&mut h);online(c).hash(&mut h);c.messages.len().hash(&mut h);
+        let c=&e.chats[peer];peer.hash(&mut h);c.peer.who.name.hash(&mut h);e.peer_icon(peer,&c.peer.who.name).hash(&mut h);online(c).hash(&mut h);c.messages.len().hash(&mut h);
         if let Some(m)=c.messages.last(){m.time.hash(&mut h);m.summary().chars().take(80).collect::<String>().hash(&mut h);}
         if (e.gallery&&e.gallery_peer.as_ref().map_or(true,|p|p==peer))||e.selected.as_ref()==Some(peer){
             let start=if e.gallery{0}else{c.messages.len().saturating_sub(limit)};
             for m in &c.messages[start..]{
                 if e.gallery&&!matches!(m.content,Content::File{..})&&e.selected.as_ref()!=Some(peer){continue;}
                 m.id.hash(&mut h);m.time.hash(&mut h);m.mine.hash(&mut h);m.pending.hash(&mut h);m.file_error.hash(&mut h);
-                if m.id.is_none(){stamp(m).hash(&mut h);}
+                if m.id.is_none(){message_stamp(m).hash(&mut h);}
                 if let Some((done,total,_))=m.id.as_ref().and_then(|id|e.file_progress.get(&(peer.clone(),id.clone()))){if *total>0{((*done as u128*100/ *total as u128).min(100)).hash(&mut h);}}
             }
         }
@@ -67,7 +58,7 @@ fn message(e:&Easy,a:&Value)->Option<(String,usize,Message)>{
     let peer=a.get("peer")?.as_str()?.to_owned();
     let i=a.get("index")?.as_u64()? as usize;
     let m=e.chats.get(&peer)?.messages.get(i)?;
-    if a.get("stamp")?.as_str()?!=stamp(m){return None;}
+    if a.get("stamp")?.as_str()?!=message_stamp(m){return None;}
     Some((peer,i,m.clone()))
 }
 fn act(e:&mut Easy,a:Value,limit:&mut usize,file_limit:&mut usize){
@@ -89,6 +80,17 @@ fn act(e:&mut Easy,a:Value,limit:&mut usize,file_limit:&mut usize){
         "open_files"=>{if e.chats.contains_key(&key){e.selected=Some(key.clone());e.open_gallery(Some(key),true);*file_limit=100;}},
         "file_chat"=>{e.gallery=false;e.gallery_peer=None;*limit=100;},
         "more_files"=>*file_limit=(*file_limit+100).min(100_000),
+        "device_icon"=>{e.set_peer_icon(&key,a["value"].as_u64().filter(|v|*v<=3).map(|v|v as u8));},
+        "delete_selected"=>{
+            let Some(items)=a["items"].as_array() else{return;};
+            let mut rows=Vec::new();let mut files=Vec::new();
+            for item in items{
+                let Some((peer,i,m))=message(e,item) else{e.status="Список изменился. Выберите элементы ещё раз.".into();return;};
+                if a["files"].as_bool().unwrap_or(false){if let Content::File{path,..}=m.content{if !files.contains(&path){files.push(path);}}}
+                else{rows.push((peer,i,message_stamp(&m)));}
+            }
+            if !rows.is_empty()||!files.is_empty(){e.delete_local(LocalAction::Batch(rows,files));}
+        },
         "delete_chat"=>{if e.chats.contains_key(&key){e.delete_local(LocalAction::Chat(key));}},
         "delete"|"delete_file"|"retry"|"open_file"|"save_file"=>{
             if let Some((peer,i,m))=message(e,&a){

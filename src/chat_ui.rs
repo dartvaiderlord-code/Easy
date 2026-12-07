@@ -26,8 +26,9 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
             p.add(egui::Shape::convex_polygon(vec![at(-11.0,-8.0),at(12.0,0.0),at(-11.0,8.0),at(-6.0,0.0)],color,Stroke::NONE));
         },
         "settings" => {
-            for i in 0..8 {let a=i as f32*std::f32::consts::TAU/8.0;let d=Vec2::new(a.cos(),a.sin());p.line_segment([c+d*8.0,c+d*11.0],Stroke::new(3.0,color));}
-            p.circle_stroke(c,8.0,Stroke::new(2.5,color));p.circle_stroke(c,3.0,stroke);
+            let mut teeth=Vec::with_capacity(32);
+            for i in 0..8 {for (fraction,r) in [(-0.5,8.0),(-0.23,11.0),(0.23,11.0),(0.5,8.0)]{let a=(i as f32+fraction)*std::f32::consts::TAU/8.0;teeth.push(c+Vec2::new(a.cos(),a.sin())*r);}}
+            p.add(egui::Shape::closed_line(teeth,stroke));p.circle_stroke(c,3.8,stroke);
         },
         "search" => {p.circle_stroke(at(-2.0,-2.0),7.0,stroke);p.line_segment([at(3.0,3.0),at(10.0,10.0)],stroke);},
         "folder" => {p.line(vec![at(-11.0,8.0),at(-11.0,-8.0),at(-3.0,-8.0),at(0.0,-5.0),at(11.0,-5.0),at(11.0,8.0),at(-11.0,8.0)],stroke);},
@@ -159,8 +160,11 @@ pub fn device_kind(name:&str)->u8 {
     else {1}
 }
 pub fn device(ui:&mut egui::Ui,name:&str,size:f32) {
-    let (r,_)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::hover());
-    let p=ui.painter();let center=r.center();let k=device_kind(name);let q=size/44.0;
+    device_with_kind(ui,device_kind(name),size);
+}
+pub fn device_with_kind(ui:&mut egui::Ui,k:u8,size:f32) -> egui::Response {
+    let (r,response)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::click());
+    let p=ui.painter();let center=r.center();let k=k.min(3);let q=size/44.0;
     let colors=[Color32::from_rgb(65,91,57),Color32::from_rgb(62,65,70),Color32::from_rgb(74,76,80),Color32::from_rgb(59,80,54)];
     p.circle_filled(center,size*0.49,colors[k as usize]);
     let stroke=Stroke::new(1.9*q,Color32::from_rgb(239,242,235));
@@ -171,6 +175,7 @@ pub fn device(ui:&mut egui::Ui,name:&str,size:f32) {
         3=>{p.rect_stroke(shape(24.0,17.0),2.0,stroke,egui::StrokeKind::Inside);p.line(vec![at(-12.0,8.5),at(-15.0,12.0),at(15.0,12.0),at(12.0,8.5)],stroke);},
         _=>{p.rect_stroke(egui::Rect::from_center_size(at(0.0,-3.0),Vec2::new(27.0*q,18.0*q)),3.0,stroke,egui::StrokeKind::Inside);p.line_segment([at(0.0,6.0),at(0.0,12.0)],stroke);p.line_segment([at(-7.0,12.0),at(7.0,12.0)],stroke);}
     }
+    response
 }
 pub fn presence(ui:&mut egui::Ui,online:bool) {
     ui.horizontal(|ui|{

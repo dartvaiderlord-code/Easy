@@ -15,12 +15,14 @@ def tap(n):
     x,y,X,Y=bounds(n);adb("shell","input","tap",str((x+X)//2),str((y+Y)//2))
 tap(find(lambda n:n.get("content-desc")=="Чат Easy CI" or n.get("text")=="Easy CI"))
 find(lambda n:n.get("class")=="android.widget.EditText")
-msg=find(lambda n:n.get("text")=="Smoke test" and n.get("long-clickable")=="true")
+msg=find(lambda n:n.get("text")=="Smoke test" and n.get("class")=="android.widget.TextView")
 assert msg.get("class")=="android.widget.TextView",msg.attrib
-assert msg.get("long-clickable")=="true",msg.attrib
+tap(msg)
+find(lambda n:n.get("content-desc")=="Копировать выбранное")
+tap(find(lambda n:n.get("content-desc")=="Снять выделение"))
 x,y,X,Y=bounds(msg)
 assert X-x>=45 and Y-y>=15, msg.attrib
-long=find(lambda n:n.get("text","").startswith("A longer message") and n.get("long-clickable")=="true")
+long=find(lambda n:n.get("text","").startswith("A longer message") and n.get("class")=="android.widget.TextView")
 lx,ly,lX,lY=bounds(long)
 assert lX-lx>X-x and lY-ly>Y-y,(msg.attrib,long.attrib)
 editor=find(lambda n:n.get("class")=="android.widget.EditText")

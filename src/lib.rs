@@ -32,12 +32,23 @@ macro_rules! field {
 struct Chat { peer: Peer, seen: Option<Instant>, messages: Vec<Message> }
 struct Offer { peer: Peer, name: String, len: u64, reply: SyncSender<bool> }
 #[derive(Clone)]
-enum LocalAction { Chat(String), Message(String,usize), File(PathBuf) }
+enum LocalAction { Chat(String), Message(String,usize), File(PathBuf), Batch(Vec<(String,usize,String)>,Vec<PathBuf>) }
+fn message_stamp(m:&Message)->String{
+    m.id.clone().unwrap_or_else(||{
+        use std::hash::{Hash,Hasher};
+        let mut h=std::collections::hash_map::DefaultHasher::new();
+        m.time.hash(&mut h);m.mine.hash(&mut h);m.summary().hash(&mut h);
+        if let Content::File{path,..}=&m.content{path.hash(&mut h);}
+        format!("{:016x}",h.finish())
+    })
+}
+
 #[derive(Clone)]
 enum ContextTarget { Chat(String), Message(String,usize) }
 struct Easy {
     net: Option<Network>, rx: Receiver<Event>, chats: HashMap<String, Chat>,
     context_target: Option<ContextTarget>, confirm_delete: Option<LocalAction>,
+    device_icons:HashMap<String,u8>,
     #[cfg(target_os="android")]
     inline_selection:Option<(String,chat_ui::InlineSelection)>,
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
@@ -125,7 +136,8 @@ impl Easy {
         apply_theme(ctx, saved.dark);
         #[cfg(target_os = "windows")]
         let tray = windows_tray::Tray::new(ctx).ok();
-        Self { net, rx, chats, selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
+        let device_icons:HashMap<String,u8>=storage::load(&data.join("device-icons.json")).unwrap_or_default();
+        Self { net, rx, chats, device_icons, selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
             context_target:None, confirm_delete:None,
             #[cfg(target_os="android")]
             inline_selection:None,
@@ -196,12 +208,25 @@ impl Easy {
         #[cfg(not(target_os="android"))]
         {ctx.copy_text(text.to_owned());}
     }
+    fn peer_icon(&self,id:&str,name:&str)->u8{self.device_icons.get(id).copied().filter(|v|*v<=3).unwrap_or_else(||chat_ui::device_kind(name))}
+    fn set_peer_icon(&mut self,id:&str,value:Option<u8>){
+        if !self.chats.contains_key(id){return;}
+        let old=self.device_icons.clone();
+        match value{Some(k) if k<=3=>{self.device_icons.insert(id.to_owned(),k);},_=>{self.device_icons.remove(id);}}
+        if let Err(e)=storage::save(&self.data.join("device-icons.json"),&self.device_icons){self.device_icons=old;self.status=format!("Иконка устройства: {e}");}
+    }
     fn delete_local(&mut self,action:LocalAction){
+        if let LocalAction::Batch(ref rows,_) = action{
+            if rows.iter().any(|(peer,i,key)|self.chats.get(peer).and_then(|c|c.messages.get(*i)).map_or(true,|m|message_stamp(m)!=*key)){
+                self.status="Список сообщений изменился. Выберите их ещё раз.".into();return;
+            }
+        }
         // Never interrupt an in-flight send or delete a file outside our own storage.
         let affected=|peer:&str,i:usize,m:&Message| match &action{
             LocalAction::Chat(id)=>id==peer,
             LocalAction::Message(id,index)=>id==peer&&*index==i,
             LocalAction::File(p)=>matches!(&m.content,Content::File{path,..} if path==p),
+            LocalAction::Batch(rows,files)=>rows.iter().any(|(id,index,_)|id==peer&&*index==i)||matches!(&m.content,Content::File{path,..} if files.contains(path)),
         };
         let mut previous=Vec::new();
         for (peer,c) in &self.chats{
@@ -214,8 +239,8 @@ impl Easy {
                 }
             }
         }
-        let physical=match &action{LocalAction::File(p)=>Some(p.clone()),_=>None};
-        if let Some(p)=&physical{
+        let physical=match &action{LocalAction::File(p)=>vec![p.clone()],LocalAction::Batch(_,files)=>files.clone(),_=>vec![]};
+        for p in &physical{
             if self.groups.iter().any(|g|g.messages.iter().any(|e|matches!(&e.file,Some(Content::File{path,..}) if path==p))){
                 self.status="Файл используется в группе".into();return;
             }
@@ -231,7 +256,7 @@ impl Easy {
             if self.selected.as_ref()==Some(id){self.selected=None;self.draft.clear();self.chat_menu=false;self.chat_search.clear();}
             self.chats.remove(id);
         }
-        if let Some(p)=physical{
+        for p in physical{
             self.thumbs.remove(&p);
             if let Ok(real)=p.canonicalize(){
                 let owned=["received","imports","voice"].iter().any(|dir|self.data.join(dir).canonicalize().ok().map_or(false,|root|real.starts_with(root)));
@@ -1497,6 +1522,7 @@ impl eframe::App for Easy {
                     LocalAction::Chat(_)=>"Удалить локальную историю чата? Устройство может появиться снова.",
                     LocalAction::Message(..)=>"Удалить сообщение только на этом устройстве?",
                     LocalAction::File(_)=>"Удалить вложение из локальной переписки и хранилища Easy? Оригинал вне Easy останется.",
+                    LocalAction::Batch(..)=>"Удалить выбранное на этом устройстве? Оригиналы вне Easy останутся.",
                 });
                 if ui.button("Удалить").clicked(){confirmed=true;}
             });
