@@ -65,3 +65,23 @@ fn register_notifications()->std::io::Result<()>{
     }
     Ok(())
 }
+
+pub fn single_instance(data:&std::path::Path)->std::io::Result<Option<std::fs::File>>{
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::create_dir_all(data)?;
+    match std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(data.join("instance.lock")){
+        Ok(file)=>{let _=std::fs::remove_file(data.join("activate.request"));Ok(Some(file))}
+        Err(e) if matches!(e.raw_os_error(),Some(32)|Some(33))=>{
+            std::fs::write(data.join("activate.request"),b"open")?;Ok(None)
+        }
+        Err(e)=>Err(e)
+    }
+}
+pub fn take_activation(data:&std::path::Path)->bool{std::fs::remove_file(data.join("activate.request")).is_ok()}
+pub fn startup_error(text:&str){
+    #[link(name="user32")]
+    extern "system"{fn MessageBoxW(hwnd:isize,text:*const u16,caption:*const u16,flags:u32)->i32;}
+    let body:Vec<u16>=text.encode_utf16().chain(Some(0)).collect();
+    let title:Vec<u16>="Дружок".encode_utf16().chain(Some(0)).collect();
+    unsafe{MessageBoxW(0,body.as_ptr(),title.as_ptr(),0x10);}
+}

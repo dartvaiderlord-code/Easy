@@ -55,7 +55,7 @@ struct Easy {
     inline_selection:Option<(String,chat_ui::InlineSelection)>,
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
-    status: String, data: PathBuf,
+    status: String, data: PathBuf, network_retry:Instant,
     search: String, name_edit: String, avatar: u8, saved: Settings, downloads:net::DownloadSettings,
     preview: Option<(String, egui::TextureHandle)>,
     auto_accept: bool, tray_enabled: bool, autostart: bool, background: bool, notifications:bool,
@@ -129,7 +129,7 @@ impl Easy {
         let groups = storage::load::<Vec<groups::Group>>(&data.join("groups.json")).unwrap_or_default();
         let (tx, rx) = mpsc::sync_channel(256);
         let (net, status) = match Network::start_with_downloads(who, data.join("received"), tx, saved.auto_accept,saved.downloads.clone()) {
-            Ok(n) => (Some(n), String::new()), Err(e) => (None, format!("Network: {e}")),
+            Ok(n) => (Some(n), String::new()), Err(e) => (None, net::startup_message(&e)),
         };
         let mut style = (*ctx.style()).clone();
         style.spacing.item_spacing = egui::vec2(6.0, 6.0);
@@ -144,7 +144,7 @@ impl Easy {
             #[cfg(target_os="android")]
             inline_selection:None,
             dark: saved.dark, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
-            status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, notifications:saved.notifications, downloads:saved.downloads.clone(), saved, preview: None,
+            status, data, network_retry:Instant::now(), search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, notifications:saved.notifications, downloads:saved.downloads.clone(), saved, preview: None,
             chat_search: String::new(), show_files: false, inbox_check: Instant::now() - Duration::from_secs(2),
             inflight: HashMap::new(), retry: HashMap::new(),
             groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
@@ -536,7 +536,26 @@ impl Easy {
             }
         }
     }
+    fn network_log(&self,text:&str){
+        use std::io::Write;
+        let path=self.data.join("network.log");
+        if std::fs::metadata(&path).map(|m|m.len()>1024*1024).unwrap_or(false){let _=std::fs::remove_file(&path);}
+        if let Ok(mut out)=std::fs::OpenOptions::new().append(true).create(true).open(path){
+            let time=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+            let _=writeln!(out,"{time} {text}");
+        }
+    }
+    fn retry_network(&mut self){
+        if self.net.is_some()||self.network_retry.elapsed()<Duration::from_secs(4){return;}
+        self.network_retry=Instant::now();
+        let (tx,rx)=mpsc::sync_channel(256);
+        match Network::start_with_downloads(net::identity(&self.data),self.data.join("received"),tx,self.auto_accept,self.downloads.clone()){
+            Ok(n)=>{self.rx=rx;self.net=Some(n);self.status.clear();self.network_log("Network recovered");}
+            Err(e)=>{let msg=net::startup_message(&e);if self.status!=msg{self.network_log(&format!("{msg}: {e}"));self.status=msg;}}
+        }
+    }
     fn poll(&mut self, ctx: &egui::Context) {
+        self.retry_network();
         let mut dirty = false;
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -582,7 +601,7 @@ impl Easy {
                     let (done,paused) = match outcome {
                         transfer::Outcome::Done => {self.file_retry.remove(&key);if self.status.starts_with("Передача прервана, повторим:"){self.status.clear();}(true,None)},
                         transfer::Outcome::Paused(e) => (false,Some(e)),
-                        transfer::Outcome::Retry(e) => { self.status = format!("Передача прервана, повторим: {e}"); self.file_retry.insert(key.clone(),Instant::now()); (false,None) },
+                        transfer::Outcome::Retry(e) => { self.network_log(&format!("Send {peer}/{id}: {e}"));self.status = format!("Передача прервана, повторим: {e}"); self.file_retry.insert(key.clone(),Instant::now()); (false,None) },
                     };
                     if done || paused.is_some() {
                         if let Some(gid) = group {
@@ -621,7 +640,7 @@ impl Easy {
                 }
                 Event::Offer { peer, name, len, reply } => self.offers.push_back(Offer { peer, name, len, reply }),
                 Event::Progress { peer, done, total, mbps } => { self.progress.insert(peer, (done, total, mbps)); }
-                Event::Error(s) => self.status = s,
+                Event::Error(s) => {self.network_log(&s);self.status = s;},
             }
         }
         if dirty { self.save_history(); }
@@ -820,7 +839,7 @@ impl Easy {
         let ctx=ui.ctx().clone();
         let mut action: Option<(String, PathBuf, u8)> = None;
         let mut send:Option<(String,Vec<PathBuf>)>=None;
-        let mut close=false;let mut go_chat=false;
+        let mut close=false;
         let mut scope=self.gallery_peer.clone();
         let title=scope.as_ref().and_then(|id|self.chats.get(id)).map(|c|c.peer.who.name.clone()).unwrap_or("Все устройства".into());
         ui.horizontal_wrapped(|ui|{
@@ -831,20 +850,20 @@ impl Easy {
                 let mut peers:Vec<_>=self.chats.iter().collect();peers.sort_by_key(|(_,c)|c.peer.who.name.to_lowercase());
                 for (id,c) in peers{ui.selectable_value(&mut scope,Some(id.clone()),&c.peer.who.name);}
             });
-            if ui.add_enabled(scope.is_some(),egui::Button::new("Чат")).clicked(){go_chat=true;}
-            if ui.selectable_label(self.gallery_tiles,"▦ Плитка").clicked(){self.gallery_tiles=true;}
-            if ui.selectable_label(!self.gallery_tiles,"☰ Список").clicked(){self.gallery_tiles=false;}
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                if chat_ui::mode_icon(ui,"list",!self.gallery_tiles).on_hover_text("Список").clicked(){self.gallery_tiles=false;}
+                if chat_ui::mode_icon(ui,"grid",self.gallery_tiles).on_hover_text("Плитка").clicked(){self.gallery_tiles=true;}
+            });
         });
-        if scope!=self.gallery_peer{self.open_gallery(scope.clone(),false);}
-        if go_chat{self.gallery=false;self.file_picks.clear();self.selected=scope;self.draft.clear();self.chat_search.clear();self.chat_menu=false;self.thumbs.clear();return;}
+        if scope!=self.gallery_peer{self.gallery_peer=scope.clone();self.gallery_page=0;self.file_picks.clear();self.thumbs.clear();}
         if close{self.gallery=false;self.file_picks.clear();if self.gallery_from_home{self.selected=None;}self.thumbs.clear();return;}
         #[cfg(not(target_os="android"))]
         {
             ui.horizontal_wrapped(|ui|{
-                if ui.add_enabled(scope.is_some(),egui::Button::new("+ Отправить файлы")).clicked(){
+                if ui.add_enabled(scope.is_some(),egui::Button::new("Отправить файлы").min_size(egui::vec2(130.0,36.0))).clicked(){
                     if let (Some(peer),Some(paths))=(scope.clone(),rfd::FileDialog::new().pick_files()){send=Some((peer,paths));}
                 }
-                ui.label(if scope.is_some(){"Или перетащите сюда файлы"}else{"Выберите устройство для отправки"});
+                ui.label(RichText::new(if scope.is_some(){"Можно перетащить файлы сюда"}else{"Выберите получателя"}).small().weak());
             });
             let dropped:Vec<_>=ctx.input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect());
             if !dropped.is_empty(){if let Some(peer)=scope.clone(){send=Some((peer,dropped));}else{self.status="Выберите устройство для отправки файлов".into();}}
@@ -853,7 +872,7 @@ impl Easy {
             if field!(self,ui,gallery_search,"Поиск файлов",ui.available_width(),34.0,native_input::Target::GallerySearch).changed() { self.gallery_page = 0; }
             ui.horizontal_wrapped(|ui| {
                 for (kind, label) in [(None,"Все"),(Some(Kind::Photo),"Фото"),(Some(Kind::Video),"Видео"),(Some(Kind::Audio),"Аудио"),(Some(Kind::File),"Файлы")] {
-                    if ui.selectable_label(self.gallery_kind == kind, label).clicked() { self.gallery_kind = kind; self.gallery_page = 0; }
+                    if chat_ui::pill(ui,label,self.gallery_kind==kind).clicked(){self.gallery_kind=kind;self.gallery_page=0;}
                 }
             });
             let query = self.gallery_search.trim().to_lowercase();
@@ -880,10 +899,9 @@ impl Easy {
             rows.sort_by(|a,b| b.0.cmp(&a.0));
             let pages = rows.len().div_ceil(12).max(1);
             self.gallery_page = self.gallery_page.min(pages - 1);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(self.gallery_page > 0, egui::Button::new("‹")).clicked() { self.gallery_page -= 1; }
-                ui.label(format!("{} файлов · {} / {}", rows.len(), self.gallery_page+1, pages));
-                if ui.add_enabled(self.gallery_page+1 < pages, egui::Button::new("›")).clicked() { self.gallery_page += 1; }
+            ui.horizontal(|ui|{
+                ui.label(RichText::new(format!("Файлов: {}",rows.len())).small().weak());
+                if pages>1{if chat_ui::icon(ui,"back",self.gallery_page>0).on_hover_text("Предыдущая страница").clicked(){self.gallery_page-=1;}ui.label(format!("{} / {}",self.gallery_page+1,pages));if chat_ui::icon(ui,"next",self.gallery_page+1<pages).on_hover_text("Следующая страница").clicked(){self.gallery_page+=1;}}
             });
             self.file_picks.retain(|p|rows.iter().any(|r|&r.3==p));
             let mut delete_files=None;
@@ -892,7 +910,7 @@ impl Easy {
             self.thumbs.retain(|p,_| visible.iter().any(|r| &r.3 == p));
             let mut clicked_file=false;
             let shown=egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
-                let cols=if self.gallery_tiles{((ui.available_width()/165.0).floor() as usize).clamp(1,6)}else{1};
+                let cols=if self.gallery_tiles{((ui.available_width()/205.0).floor() as usize).clamp(1,5)}else{1};
                 let cell=((ui.available_width()-(cols.saturating_sub(1) as f32)*8.0)/cols as f32).max(90.0);
                 for chunk in visible.chunks(cols){
                     ui.horizontal_top(|ui|{
@@ -901,20 +919,21 @@ impl Easy {
                             ui.allocate_ui_with_layout(egui::vec2(cell,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
                                 ui.set_width(cell);
                                 let picked=self.file_picks.contains(path);
-                                let card=egui::Frame::group(ui.style()).corner_radius(10).stroke(if picked{egui::Stroke::new(2.0,accent(self.dark))}else{ui.visuals().widgets.noninteractive.bg_stroke}).show(ui,|ui|{
-                                    let avail=(cell-16.0).max(60.0);ui.set_width(avail);ui.set_max_width(avail);
+                                let card=egui::Frame::new().fill(if self.dark{Color32::from_rgb(62,68,61)}else{Color32::from_rgb(239,241,232)}).inner_margin(12).corner_radius(14).stroke(if picked{egui::Stroke::new(2.0,accent(self.dark))}else{egui::Stroke::new(1.0,if self.dark{Color32::from_rgb(77,84,75)}else{Color32::from_rgb(218,224,209)})}).show(ui,|ui|{
+                                    let avail=(cell-28.0).max(60.0);ui.set_width(avail);ui.set_max_width(avail);
                                     let tiles=self.gallery_tiles;
                                     let render=|ui:&mut egui::Ui,cache:&mut HashMap<PathBuf,Option<egui::TextureHandle>>,action:&mut Option<(String,PathBuf,u8)>|{
-                                        let size=if tiles{egui::vec2(avail,92.0)}else{egui::vec2(64.0,54.0)};
+                                        let size=if tiles{egui::vec2(avail,112.0)}else{egui::vec2(68.0,64.0)};
                                         if *kind==Kind::Photo{
                                             let texture=cache.entry(path.clone()).or_insert_with(||media::image(path,160).ok().map(|img|ctx.load_texture(format!("file-thumb-{}",path.display()),egui::ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw()),egui::TextureOptions::LINEAR)));
-                                            if let Some(t)=texture{let v=t.size_vec2();let factor=(size.x/v.x).min(size.y/v.y);ui.image((t.id(),v*factor));}
-                                            else{ui.add_sized(size,egui::Label::new("Фото"));}
-                                        }else{ui.add_sized(size,egui::Label::new(RichText::new(kind.label()).size(14.0)));}
+                                            if let Some(t)=texture{let v=t.size_vec2();let factor=(size.x/v.x).min(size.y/v.y);let (rect,_)=ui.allocate_exact_size(size,egui::Sense::hover());ui.painter().image(t.id(),egui::Rect::from_center_size(rect.center(),v*factor),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),Color32::WHITE);}
+                                            else{chat_ui::file_tile(ui,size,name);}
+                                        }else{chat_ui::file_tile(ui,size,name);}
                                     };
                                     let details=|ui:&mut egui::Ui,action:&mut Option<(String,PathBuf,u8)>|{
-                                        ui.add(egui::Label::new(RichText::new(name).strong()).wrap());
-                                        ui.label(RichText::new(format!("{} · {} · {}",format_file_size(*len),peer,if *mine{"Отправлено"}else{"Получено"})).small().weak());
+                                        ui.add_sized([ui.available_width(),24.0],egui::Label::new(RichText::new(name).size(15.0).strong()).truncate()).on_hover_text(name);
+                                        ui.add(egui::Label::new(RichText::new(format!("{} · {}",format_file_size(*len),if *mine{"Отправлено"}else{"Получено"})).size(13.0).weak()).truncate());
+                                        ui.add(egui::Label::new(RichText::new(peer).size(13.0).weak()).truncate());
 
                                     };
                                     if tiles{render(ui,&mut self.thumbs,&mut action);details(ui,&mut action);}
@@ -966,6 +985,7 @@ impl Easy {
     }
     #[cfg(target_os = "windows")]
     fn poll_tray(&mut self, ctx: &egui::Context) {
+        if windows_tray::take_activation(&self.data){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}
         if let Some(tray) = &self.tray {
             match tray.poll() {
                 Some(windows_tray::Action::Open) => {
@@ -1068,15 +1088,19 @@ impl Easy {
                 ui.vertical(|ui|{ui.label(RichText::new(&c.peer.who.name).size(17.0).strong());chat_ui::presence(ui,online(c));});
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                if chat_ui::icon(ui,"folder",true).on_hover_text("Файлы чата").clicked(){self.open_gallery(Some(id.clone()),false);}
-                ui.menu_button("⋯",|ui|{
-                    if ui.button("Поиск по чату").clicked(){self.chat_filter_open=!self.chat_filter_open;if !self.chat_filter_open{self.chat_search.clear();}ui.close_menu();}
+                if narrow&&chat_ui::icon(ui,"folder",true).on_hover_text("Файлы чата").clicked(){self.open_gallery(Some(id.clone()),false);}
+                let menu=chat_ui::icon(ui,"menu",true).on_hover_text("Действия чата");
+                let popup=ui.make_persistent_id("chat-actions");
+                if menu.clicked(){ui.memory_mut(|m|m.toggle_popup(popup));}
+                egui::popup::popup_below_widget(ui,popup,&menu,egui::popup::PopupCloseBehavior::CloseOnClickOutside,|ui|{
+                    ui.set_min_width(180.0);
+                    if ui.button("Поиск по чату").clicked(){self.chat_filter_open=!self.chat_filter_open;if !self.chat_filter_open{self.chat_search.clear();}ui.memory_mut(|m|m.close_popup());}
                     let available=self.chats.get(&id).map(online).unwrap_or(false)&&self.net.is_some()&&!self.speed_testing;
                     if ui.add_enabled(available,egui::Button::new("Тест скорости")).clicked(){
-                        if let (Some(net),Some(c))=(&self.net,self.chats.get(&id)){self.speed_testing=true;self.speed_result="Измерение…".into();net.speed_test(c.peer.clone());}ui.close_menu();
+                        if let (Some(net),Some(c))=(&self.net,self.chats.get(&id)){self.speed_testing=true;self.speed_result="Измерение…".into();net.speed_test(c.peer.clone());}ui.memory_mut(|m|m.close_popup());
                     }
                     ui.separator();
-                    if ui.button("Удалить чат…").clicked(){self.confirm_delete=Some(LocalAction::Chat(id.clone()));ui.close_menu();}
+                    if ui.button("Удалить чат…").clicked(){self.confirm_delete=Some(LocalAction::Chat(id.clone()));ui.memory_mut(|m|m.close_popup());}
                 });
             });
         });
@@ -1453,8 +1477,8 @@ impl eframe::App for Easy {
                     ui.heading(RichText::new("Дружок").color(accent(self.dark)).size(25.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         if chat_ui::icon(ui,"settings",true).on_hover_text("Настройки").clicked(){self.settings=!self.settings;}
-                        if chat_ui::icon(ui,"folder",true).on_hover_text("Файлы").clicked(){if self.gallery{self.gallery=false;}else{self.open_gallery(None,true);}}
-                        if chat_ui::icon(ui,"search",true).on_hover_text("Поиск").clicked(){self.search_open=!self.search_open;if !self.search_open{self.search.clear();}}
+                        if !self.gallery&&chat_ui::icon(ui,"folder",true).on_hover_text("Все файлы").clicked(){self.open_gallery(None,true);}
+                        if !self.gallery&&chat_ui::icon(ui,"search",true).on_hover_text("Поиск устройств").clicked(){self.search_open=!self.search_open;if !self.search_open{self.search.clear();}}
                     });
                 });
             });
@@ -1598,6 +1622,8 @@ impl eframe::App for Easy {
                 ui.collapsing("О приложении",|ui|{
                     ui.label(format!("Дружок {}",env!("CARGO_PKG_VERSION")));
                     ui.label(format!("Файлы: {}", self.downloads.root(&self.data.join("received")).display()));
+                    #[cfg(not(target_os="android"))]
+                    if ui.button("Открыть журнал сети").clicked(){let path=self.data.join("network.log");if !path.exists(){let _=std::fs::write(&path,"");}if let Err(e)=open_media(&path){self.status=e.to_string();}}
                 });
                 ui.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
                 });
@@ -1745,8 +1771,12 @@ fn apply_theme(ctx:&egui::Context,dark:bool){
     v.extreme_bg_color=v.widgets.inactive.bg_fill;
     v.selection.bg_fill=if dark{Color32::from_rgb(56,100,61)}else{Color32::from_rgb(201,232,153)};
     v.selection.stroke.color=accent(dark);
+    v.widgets.active.bg_fill=if dark{Color32::from_rgb(61,100,66)}else{Color32::from_rgb(207,230,180)};
+    v.widgets.open.bg_fill=v.widgets.active.bg_fill;
     for w in [&mut v.widgets.inactive,&mut v.widgets.hovered,&mut v.widgets.active]{w.corner_radius=egui::CornerRadius::same(12);}
     ctx.set_visuals(v);
+    #[cfg(not(target_os="android"))]
+    {let mut style=(*ctx.style()).clone();for (kind,font) in &mut style.text_styles{font.size=match kind{egui::TextStyle::Heading=>21.0,egui::TextStyle::Small=>13.0,_=>15.0};}style.spacing.item_spacing=egui::vec2(9.0,8.0);style.spacing.interact_size.y=28.0;ctx.set_style(style);}
 }
 #[cfg(not(target_os = "android"))]
 fn open_media(path: &std::path::Path) -> std::io::Result<()> {
@@ -1770,6 +1800,8 @@ fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
 #[cfg(not(target_os = "android"))]
 pub fn desktop() -> eframe::Result<()> {
     let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Easy");
+    #[cfg(target_os="windows")]
+    let _instance=match windows_tray::single_instance(&base){Ok(Some(lock))=>lock,Ok(None)=>return Ok(()),Err(e)=>{windows_tray::startup_error(&format!("Не удалось запустить Дружок: {e}"));return Ok(());}};
     let mut viewport=egui::ViewportBuilder::default().with_inner_size([960.0,650.0]).with_min_inner_size([350.0,450.0]);
     if let Some(im)=brand::image(){let (width,height)=im.dimensions();viewport=viewport.with_icon(egui::IconData{rgba:im.into_raw(),width,height});}
     eframe::run_native("Дружок", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(Easy::new(cc, base)))))

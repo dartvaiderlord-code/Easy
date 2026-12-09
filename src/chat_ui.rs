@@ -34,9 +34,38 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
         "folder" => {p.line(vec![at(-11.0,8.0),at(-11.0,-8.0),at(-3.0,-8.0),at(0.0,-5.0),at(11.0,-5.0),at(11.0,8.0),at(-11.0,8.0)],stroke);},
         "menu" => {for y in [-7.0,0.0,7.0] {p.circle_filled(at(0.0,y),1.8,color);}},
         "back" => {p.line(vec![at(4.0,-9.0),at(-5.0,0.0),at(4.0,9.0)],stroke);},
+        "next" => {p.line(vec![at(-4.0,-9.0),at(5.0,0.0),at(-4.0,9.0)],stroke);},
         _ => {p.line_segment([at(-7.0,0.0),at(7.0,0.0)],stroke);p.line_segment([at(0.0,-7.0),at(0.0,7.0)],stroke);}
     }
     response
+}
+
+pub fn mode_icon(ui:&mut egui::Ui,kind:&str,selected:bool)->egui::Response{
+    let (r,response)=ui.allocate_exact_size(Vec2::new(42.0,38.0),egui::Sense::click());
+    let dark=ui.visuals().dark_mode;
+    let bg=if selected{if dark{Color32::from_rgb(57,99,63)}else{Color32::from_rgb(205,231,179)}}else{ui.visuals().widgets.inactive.bg_fill};
+    let p=ui.painter();p.rect_filled(r,10.0,bg);
+    let color=if dark{Color32::from_rgb(235,240,233)}else{Color32::from_rgb(48,66,40)};
+    let stroke=Stroke::new(1.8,color);let c=r.center();
+    if kind=="grid"{for x in [-6.0,6.0]{for y in [-6.0,6.0]{p.rect_stroke(egui::Rect::from_center_size(c+Vec2::new(x,y),Vec2::splat(8.0)),2.0,stroke,egui::StrokeKind::Inside);}}}
+    else{for y in [-7.0,0.0,7.0]{p.circle_filled(c+Vec2::new(-9.0,y),1.5,color);p.line_segment([c+Vec2::new(-4.0,y),c+Vec2::new(10.0,y)],stroke);}}
+    response
+}
+pub fn pill(ui:&mut egui::Ui,label:&str,selected:bool)->egui::Response{
+    let dark=ui.visuals().dark_mode;
+    let fill=if selected{if dark{Color32::from_rgb(57,99,63)}else{Color32::from_rgb(205,231,179)}}else{ui.visuals().widgets.inactive.bg_fill};
+    ui.add(egui::Button::new(egui::RichText::new(label).size(15.0)).fill(fill).corner_radius(14).min_size(Vec2::new(56.0,36.0)))
+}
+pub fn file_tile(ui:&mut egui::Ui,size:Vec2,name:&str){
+    let (r,_)=ui.allocate_exact_size(size,egui::Sense::hover());let p=ui.painter();let dark=ui.visuals().dark_mode;
+    p.rect_filled(r,10.0,if dark{Color32::from_rgb(45,50,44)}else{Color32::from_rgb(229,234,220)});
+    let c=r.center();let color=if dark{Color32::from_rgb(172,210,150)}else{Color32::from_rgb(79,116,58)};
+    let scale=(size.y/100.0).clamp(0.6,1.0);
+    let at=|x:f32,y:f32|c+Vec2::new(x,y)*scale;
+    p.line(vec![at(-21.0,-35.0),at(8.0,-35.0),at(21.0,-22.0),at(21.0,33.0),at(-21.0,33.0),at(-21.0,-35.0)],Stroke::new(2.0,color));
+    p.line(vec![at(8.0,-35.0),at(8.0,-22.0),at(21.0,-22.0)],Stroke::new(2.0,color));
+    let ext=Path::new(name).extension().and_then(|s|s.to_str()).unwrap_or("FILE").chars().take(5).collect::<String>().to_uppercase();
+    p.text(at(0.0,5.0),egui::Align2::CENTER_CENTER,ext,egui::FontId::proportional(13.0*scale),color);
 }
 
 enum Thumb { Loading, Ready(egui::TextureHandle), Animated{texture:egui::TextureHandle,frames:Vec<(image::RgbaImage,u64)>,start:std::time::Instant,index:usize}, Missing }

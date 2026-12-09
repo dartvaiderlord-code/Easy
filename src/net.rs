@@ -83,6 +83,20 @@ fn invalid(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, s)
 fn valid(w: &Identity) -> bool { Uuid::parse_str(&w.id).is_ok() && !w.name.is_empty() && w.name.len() <= 128 }
 fn emit(tx: &SyncSender<Event>, e: Event) { let _ = tx.try_send(e); }
 fn report(tx: &SyncSender<Event>, e: io::Error) { emit(tx, Event::Error(e.to_string())); }
+pub fn startup_message(e:&io::Error)->String{
+    if e.kind()==io::ErrorKind::AddrInUse||e.raw_os_error()==Some(10048){
+        format!("Порт {PORT} занят. Закройте старую копию Дружка в системном трее. Сеть запустится автоматически.")
+    }else{format!("Не удалось запустить сеть: {e}. Повторяем подключение.")}
+}
+fn phase(e:io::Error,stage:&str)->io::Error{
+    let friendly=match e.kind(){
+        io::ErrorKind::UnexpectedEof=>"соединение закрыто раньше времени",
+        io::ErrorKind::BrokenPipe|io::ErrorKind::ConnectionReset|io::ErrorKind::ConnectionAborted=>"соединение с другим устройством оборвано",
+        io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock=>"истекло время ожидания",
+        _=>return io::Error::new(e.kind(),format!("{stage}: {e}")),
+    };
+    io::Error::new(e.kind(),format!("{stage}: {friendly} ({e})"))
+}
 pub fn identity(dir: &Path) -> Identity {
     let path = dir.join("identity.json");
     if let Ok(b) = fs::read(&path) {
@@ -126,12 +140,12 @@ pub(crate) fn copy_stream(mut r: impl Read, mut w: impl Write, len: u64, limit: 
     let rate = u64::from(limit) * 1_000_000 / 8;
     while done < len {
         let n = ((len - done).min(buf.len() as u64)) as usize;
-        r.read_exact(&mut buf[..n])?;
+        let n=loop{match r.read(&mut buf[..n]){Ok(0)=>return Err(io::Error::new(io::ErrorKind::UnexpectedEof,format!("Получено {done} из {len} байт"))),Ok(n)=>break n,Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,Err(e)=>return Err(phase(e,"Чтение данных"))}};
         if rate > 0 {
             let target = Duration::from_secs_f64((done + n as u64) as f64 / rate as f64);
             if let Some(wait) = target.checked_sub(start.elapsed()) { thread::sleep(wait); }
         }
-        w.write_all(&buf[..n])?;
+        w.write_all(&buf[..n]).map_err(|e|phase(e,"Запись данных"))?;
         done += n as u64;
         let elapsed = last.elapsed();
         if elapsed >= Duration::from_millis(250) || done == len {
@@ -146,9 +160,10 @@ fn incoming(s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, own:
     incoming_with_downloads(s,addr,tx,dir,own,auto_accept,&DownloadSettings::default())
 }
 fn incoming_with_downloads(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, own: &str, auto_accept: &AtomicBool, downloads:&DownloadSettings) -> io::Result<()> {
+    s.set_nonblocking(false)?;
     s.set_read_timeout(Some(Duration::from_secs(30)))?;
-    s.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let h = read_header(&mut s)?;
+    s.set_write_timeout(Some(Duration::from_secs(120)))?;
+    let h = read_header(&mut s).map_err(|e|phase(e,"Приём заголовка"))?;
     if h.who.id == own { return Err(invalid("Self connection")); }
     let peer = Peer { who: h.who, addr };
     emit(tx,Event::Seen(peer.clone()));
@@ -271,7 +286,7 @@ impl Network {
                         let (t, dir, own, a, accept) = (t.clone(), dir.clone(), own.clone(), active.clone(), accept.clone());
                         let downloads=server_downloads.read().unwrap().clone();
                         thread::spawn(move || {
-                            if let Err(e) = incoming_with_downloads(s, addr.ip(), &t, &dir, &own, &accept,&downloads) { report(&t, e); }
+                            if let Err(e) = incoming_with_downloads(s, addr.ip(), &t, &dir, &own, &accept,&downloads) { report(&t, phase(e,&format!("Приём от {}",addr.ip()))); }
                             a.fetch_sub(1, Ordering::Relaxed);
                         });
                     }
@@ -391,13 +406,12 @@ fn receive_resumable_with_downloads(s: &mut TcpStream, peer: Peer, spec: crate::
     let active = ACTIVE_TRANSFERS.get_or_init(|| std::sync::Mutex::new(Default::default()));
     if !active.lock().unwrap().insert(key.clone()) { s.write_all(&[3])?; return Ok(()); }
     let _guard = TransferGuard(key.clone());
-    fs::create_dir_all(dir)?;
     let resume_dir = dir.with_file_name("partial");
-    fs::create_dir_all(&resume_dir)?;
+    if let Err(e)=fs::create_dir_all(dir).and_then(|_|fs::create_dir_all(&resume_dir)){s.write_all(&[3])?;return Err(phase(e,"Создание хранилища"));}
     let meta_path = resume_dir.join(format!("{key}.json"));
     let route_path=resume_dir.join(format!("{key}.route.json"));
     if meta_path.exists() {
-        let old: transfer::Spec = storage::load(&meta_path)?;
+        let old: transfer::Spec = match storage::load(&meta_path){Ok(v)=>v,Err(e)=>{s.write_all(&[3])?;return Err(phase(e,"Чтение метаданных докачки"));}};
         if old != spec { s.write_all(&[2])?; return Ok(()); }
     } else {
         if !auto_accept.load(Ordering::Relaxed) {
@@ -414,7 +428,7 @@ fn receive_resumable_with_downloads(s: &mut TcpStream, peer: Peer, spec: crate::
     let target=match receive_directory(dir,&meta_path,&route_path,downloads,&peer.who).and_then(|p|{fs::create_dir_all(&p)?;Ok(p)}){
         Ok(p)=>p,Err(e)=>{s.write_all(&[3])?;return Err(io::Error::new(e.kind(),format!("Папка загрузок недоступна: {e}")));}
     };
-    if !meta_path.exists(){storage::save(&meta_path,&spec)?;}
+    if !meta_path.exists(){if let Err(e)=storage::save(&meta_path,&spec){s.write_all(&[3])?;return Err(phase(e,"Сохранение метаданных докачки"));}}
     // Keep temporary data on the same volume as the destination for an atomic rename.
     let part=if target==dir{resume_dir.join(format!("{key}.part"))}else{target.join(format!(".druzhok-{key}.part"))};
     let dest=target.join(format!("{key}_{}",spec.name));
@@ -433,15 +447,15 @@ fn receive_resumable_with_downloads(s: &mut TcpStream, peer: Peer, spec: crate::
     if let Some(mut file)=output.take(){
         let result = copy_stream(&mut *s, &mut file, spec.len-offset, 0, |done,mbps| emit(tx,Event::Progress { peer:peer.who.id.clone(),done:offset+done,total:spec.len,mbps }));
         // Keep complete written blocks on failure. The next session uses the actual length.
-        file.sync_all()?;
-        result.map_err(|e|io::Error::new(e.kind(),format!("Приём файла прерван: {e}")))?;
+        file.sync_all().map_err(|e|phase(e,"Запись файла на диск"))?;
+        result.map_err(|e|phase(e,"Приём файла прерван"))?;
         drop(file);
         if transfer::hash_file(&part)? != spec.hash {
             fs::remove_file(&part)?;
             s.write_all(&[2])?;
             return Ok(());
         }
-        fs::rename(&part,&dest)?;
+        fs::rename(&part,&dest).map_err(|e|phase(e,"Сохранение готового файла"))?;
     }
     let content = storage::Content::File { name:spec.name.clone(),path:dest,len:spec.len };
     if let Some(group) = spec.group {
@@ -468,11 +482,11 @@ fn send_resumable_via(who:&Identity,peer:&Peer,id:&str,path:&Path,name:&str,len:
     let spec = transfer::Spec { id:id.into(),name:name.into(),len,hash,group,time };
     let mut native_failed=false;
     let mut run = || -> io::Result<Outcome> {
-        let mut s = connect_to()?;
+        let mut s = connect_to().map_err(|e|phase(e,"Подключение к получателю"))?;
         // Allow a slow device to hash the completed file before confirming.
         s.set_read_timeout(Some(Duration::from_secs(600)))?;
-        send_header(&mut s,who.clone(),Body::ResumeFile(spec.clone()))?;
-        let mut status = [0]; s.read_exact(&mut status)?;
+        send_header(&mut s,who.clone(),Body::ResumeFile(spec.clone())).map_err(|e|phase(e,"Отправка заголовка"))?;
+        let mut status = [0]; s.read_exact(&mut status).map_err(|e|phase(e,"Ожидание разрешения на приём"))?;
         match status[0] {
             0 => return Ok(Outcome::Paused("Получатель отклонил файл".into())),
             2 => return Ok(Outcome::Paused("Получатель отклонил метаданные или контрольную сумму".into())),
@@ -480,16 +494,16 @@ fn send_resumable_via(who:&Identity,peer:&Peer,id:&str,path:&Path,name:&str,len:
             1 => {},
             _ => return Err(invalid("Invalid resume response")),
         }
-        let mut bytes=[0;8]; s.read_exact(&mut bytes)?;
+        let mut bytes=[0;8]; s.read_exact(&mut bytes).map_err(|e|phase(e,"Получение позиции докачки"))?;
         let offset=u64::from_be_bytes(bytes);
         if offset>len { return Ok(Outcome::Paused("Некорректная позиция докачки".into())); }
         file.seek(SeekFrom::Start(offset))?;
         emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset,total:len,mbps:0.0});
         let progress=|done,mbps|emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset+done,total:len,mbps});
-        if buffered{copy_stream(&mut file,&mut s,len-offset,limit,progress)?;}
+        if buffered{copy_stream(&mut file,&mut s,len-offset,limit,progress).map_err(|e|phase(e,"Передача содержимого файла"))?;}
         else if let Err(e)=crate::zero_copy::send(&mut file,&mut s,len-offset,limit,progress){native_failed=true;return Err(e);}
         // A final ACK is sent only after the receiver verifies and persists the file.
-        s.read_exact(&mut status)?;
+        s.read_exact(&mut status).map_err(|e|phase(e,"Ожидание подтверждения сохранения"))?;
         match status[0] {
             1 => Ok(Outcome::Done),
             2 => Ok(Outcome::Paused("Контрольная сумма не совпала; повторите передачу".into())),
@@ -500,7 +514,7 @@ fn send_resumable_via(who:&Identity,peer:&Peer,id:&str,path:&Path,name:&str,len:
     // A native failure on desktop disables acceleration for subsequent attempts in this process.
     let result=run();
     if native_failed{crate::zero_copy::require_fallback();}
-    result.unwrap_or_else(|e|Outcome::Retry(format!("Соединение с получателем прервано: {e}")))
+    result.unwrap_or_else(|e|Outcome::Retry(e.to_string()))
 }
 fn connect(peer: &Peer) -> io::Result<TcpStream> {
     let s = TcpStream::connect_timeout(&SocketAddr::new(peer.addr, PORT), Duration::from_secs(5))?;
