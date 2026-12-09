@@ -56,7 +56,7 @@ struct Easy {
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
     status: String, data: PathBuf,
-    search: String, name_edit: String, avatar: u8, saved: Settings,
+    search: String, name_edit: String, avatar: u8, saved: Settings, downloads:net::DownloadSettings,
     preview: Option<(String, egui::TextureHandle)>,
     auto_accept: bool, tray_enabled: bool, autostart: bool, background: bool, notifications:bool,
     chat_search: String, show_files: bool, inbox_check: Instant,
@@ -128,7 +128,7 @@ impl Easy {
             .into_iter().map(|c| (c.peer.who.id.clone(), Chat { peer: c.peer, seen: None, messages: c.messages })).collect();
         let groups = storage::load::<Vec<groups::Group>>(&data.join("groups.json")).unwrap_or_default();
         let (tx, rx) = mpsc::sync_channel(256);
-        let (net, status) = match Network::start(who, data.join("received"), tx, saved.auto_accept) {
+        let (net, status) = match Network::start_with_downloads(who, data.join("received"), tx, saved.auto_accept,saved.downloads.clone()) {
             Ok(n) => (Some(n), String::new()), Err(e) => (None, format!("Network: {e}")),
         };
         let mut style = (*ctx.style()).clone();
@@ -144,7 +144,7 @@ impl Easy {
             #[cfg(target_os="android")]
             inline_selection:None,
             dark: saved.dark, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
-            status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, notifications:saved.notifications, saved, preview: None,
+            status, data, search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, notifications:saved.notifications, downloads:saved.downloads.clone(), saved, preview: None,
             chat_search: String::new(), show_files: false, inbox_check: Instant::now() - Duration::from_secs(2),
             inflight: HashMap::new(), retry: HashMap::new(),
             groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
@@ -270,11 +270,28 @@ impl Easy {
         }
         self.status.clear();
     }
+    #[cfg(not(target_os="android"))]
+    fn change_downloads(&mut self, policy:net::DownloadSettings){
+        let dir=policy.root(&self.data.join("received"));
+        let check=(||->std::io::Result<()>{
+            std::fs::create_dir_all(&dir)?;
+            // A successful directory selection does not imply write permission.
+            let probe=dir.join(format!(".druzhok-write-test-{}",uuid::Uuid::new_v4()));
+            let file=std::fs::OpenOptions::new().write(true).create_new(true).open(&probe)?;
+            drop(file);std::fs::remove_file(probe)?;
+            Ok(())
+        })();
+        if let Err(e)=check{self.status=format!("Папка загрузок: {e}");return;}
+        let old=self.downloads.clone();
+        self.downloads=policy;
+        self.save_settings();
+        if self.saved.downloads!=self.downloads{self.downloads=old;}else{self.status.clear();}
+    }
     fn save_settings(&mut self) {
-        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, avatar: self.avatar, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart, background: self.background, notifications:self.notifications };
+        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, avatar: self.avatar, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart, background: self.background, notifications:self.notifications, downloads:self.downloads.clone() };
         if settings != self.saved {
             match storage::save(&self.data.join("settings.json"), &settings) {
-                Ok(()) => self.saved = settings,
+                Ok(()) => {if let Some(net)=&self.net{net.set_downloads(settings.downloads.clone());}self.saved = settings;},
                 Err(e) => self.status = format!("Настройки: {e}"),
             }
         }
@@ -1561,9 +1578,26 @@ impl eframe::App for Easy {
                     ui.add(egui::Slider::new(&mut self.limit, 1..=10000).logarithmic(true).suffix(" Мбит/с"));
                 }
                 ui.label(RichText::new("Применяется к новым передачам").weak().small());
+                #[cfg(not(target_os="android"))]
+                {
+                    ui.separator();ui.label(RichText::new("Хранилище").size(21.0).strong());
+                    ui.label("Папка загрузок");
+                    let folder=self.downloads.root(&self.data.join("received"));
+                    ui.add(egui::Label::new(RichText::new(folder.display().to_string()).small()).wrap());
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button("Выбрать папку…").clicked(){
+                            if let Some(path)=rfd::FileDialog::new().set_directory(&folder).pick_folder(){let mut next=self.downloads.clone();next.folder=Some(path);self.change_downloads(next);}
+                        }
+                        if ui.button("Открыть папку").clicked(){if let Err(e)=std::fs::create_dir_all(&folder).and_then(|_|open_folder(&folder)){self.status=format!("Папка загрузок: {e}");}}
+                        if ui.add_enabled(self.downloads.folder.is_some(),egui::Button::new("По умолчанию")).clicked(){let mut next=self.downloads.clone();next.folder=None;self.change_downloads(next);}
+                    });
+                    let mut per=self.downloads.per_device;
+                    if ui.checkbox(&mut per,"Отдельные папки для устройств").changed(){let mut next=self.downloads.clone();next.per_device=per;self.change_downloads(next);}
+                    ui.label(RichText::new("Только для новых передач. Старые файлы остаются на месте.").small().weak());
+                }
                 ui.collapsing("О приложении",|ui|{
                     ui.label(format!("Дружок {}",env!("CARGO_PKG_VERSION")));
-                    ui.label(format!("Файлы: {}", self.data.join("received").display()));
+                    ui.label(format!("Файлы: {}", self.downloads.root(&self.data.join("received")).display()));
                 });
                 ui.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
                 });

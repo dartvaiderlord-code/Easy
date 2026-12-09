@@ -39,7 +39,43 @@ pub enum Event {
     Progress { peer: String, done: u64, total: u64, mbps: f64 },
     Error(String),
 }
-pub struct Network { listeners:Vec<thread::JoinHandle<()>>, stop: Arc<AtomicBool>, pub who: Identity, shared_who: Arc<RwLock<Identity>>, auto_accept: Arc<AtomicBool>, known: Arc<RwLock<std::collections::HashMap<IpAddr,Instant>>>, tx: SyncSender<Event> }
+/// Local-only storage policy. Protocol and durable inbox paths are unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DownloadSettings {
+    pub folder:Option<PathBuf>,
+    pub per_device:bool,
+}
+impl DownloadSettings {
+    pub fn root(&self,default:&Path)->PathBuf{self.folder.clone().unwrap_or_else(||default.to_owned())}
+    fn directory(&self,default:&Path,who:&Identity)->PathBuf{
+        let root=self.root(default);
+        if !self.per_device{return root;}
+        // Prefix prevents reserved Windows device names; UUID disambiguates peers.
+        let name:String=who.name.chars().take(32).map(|c|if c.is_alphanumeric()||c=='-'||c=='_'{c}else{'_'}).collect();
+        let id=Uuid::parse_str(&who.id).map(|id|id.to_string()).unwrap_or_else(|_|"unknown".into());
+        let suffix=format!("_{id}");
+        // Reuse a peer's directory after it has been renamed.
+        if let Ok(entries)=fs::read_dir(&root){
+            for e in entries.flatten(){
+                if e.file_type().map(|t|t.is_dir()&&!t.is_symlink()).unwrap_or(false)
+                    &&e.file_name().to_string_lossy().starts_with("device-")
+                    &&e.file_name().to_string_lossy().ends_with(&suffix){return e.path();}
+            }
+        }
+        root.join(format!("device-{name}{suffix}"))
+    }
+}
+/// Route file is stored alongside existing transfer metadata, not on the selected drive.
+fn receive_directory(default:&Path,meta:&Path,route:&Path,policy:&DownloadSettings,who:&Identity)->io::Result<PathBuf>{
+    if route.exists(){return crate::storage::load(route);}
+    // Preserve resumability of files begun before this feature was introduced.
+    if meta.exists(){return Ok(default.to_owned());}
+    let target=policy.directory(default,who);
+    if target!=default{crate::storage::save(route,&target)?;}
+    Ok(target)
+}
+pub struct Network { downloads:Arc<RwLock<DownloadSettings>>, listeners:Vec<thread::JoinHandle<()>>, stop: Arc<AtomicBool>, pub who: Identity, shared_who: Arc<RwLock<Identity>>, auto_accept: Arc<AtomicBool>, known: Arc<RwLock<std::collections::HashMap<IpAddr,Instant>>>, tx: SyncSender<Event> }
 impl Drop for Network { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); for listener in self.listeners.drain(..){let _=listener.join();} } }
 fn invalid(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, s) }
 fn valid(w: &Identity) -> bool { Uuid::parse_str(&w.id).is_ok() && !w.name.is_empty() && w.name.len() <= 128 }
@@ -104,7 +140,10 @@ pub(crate) fn copy_stream(mut r: impl Read, mut w: impl Write, len: u64, limit: 
     }
     w.flush()
 }
-fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, own: &str, auto_accept: &AtomicBool) -> io::Result<()> {
+fn incoming(s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, own: &str, auto_accept: &AtomicBool) -> io::Result<()> {
+    incoming_with_downloads(s,addr,tx,dir,own,auto_accept,&DownloadSettings::default())
+}
+fn incoming_with_downloads(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, own: &str, auto_accept: &AtomicBool, downloads:&DownloadSettings) -> io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(30)))?;
     s.set_write_timeout(Some(Duration::from_secs(30)))?;
     let h = read_header(&mut s)?;
@@ -136,7 +175,7 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
             s.write_all(&[1])?;
         }
         Body::ResumeFile(spec) => {
-            receive_resumable(&mut s, peer, spec, tx, dir, own, auto_accept)?;
+            receive_resumable_with_downloads(&mut s, peer, spec, tx, dir, own, auto_accept,downloads)?;
         }
         Body::File { name, len } => {
             if !safe_name(&name) || len > FILE_MAX { return Err(invalid("Invalid file metadata")); }
@@ -147,10 +186,11 @@ fn incoming(mut s: TcpStream, addr: IpAddr, tx: &SyncSender<Event>, dir: &Path, 
                     s.write_all(&[0])?; return Ok(());
                 }
             }
-            fs::create_dir_all(dir)?;
+            let target=downloads.directory(dir,&peer.who);
+            fs::create_dir_all(&target)?;
             let id = Uuid::new_v4();
-            let temp = dir.join(format!("{}.part", id));
-            let dest = dir.join(format!("{}_{}", id, name));
+            let temp = target.join(format!("{}.part", id));
+            let dest = target.join(format!("{}_{}", id, name));
             let f = OpenOptions::new().write(true).create_new(true).open(&temp)?;
             let result: io::Result<()> = (|| {
                 s.write_all(&[1])?;
@@ -173,6 +213,9 @@ fn remember_ip(known:&RwLock<std::collections::HashMap<IpAddr,Instant>>,ip:IpAdd
 }
 impl Network {
     pub fn start(who: Identity, dir: PathBuf, tx: SyncSender<Event>, accept: bool) -> io::Result<Self> {
+        Self::start_with_downloads(who,dir,tx,accept,DownloadSettings::default())
+    }
+    pub fn start_with_downloads(who: Identity, dir: PathBuf, tx: SyncSender<Event>, accept: bool, policy:DownloadSettings) -> io::Result<Self> {
         let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
         udp.set_broadcast(true)?;
         udp.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -213,6 +256,8 @@ impl Network {
                 }
             }
         });
+        let downloads=Arc::new(RwLock::new(policy));
+        let server_downloads=downloads.clone();
         let (st, t, own, accept) = (stop.clone(), tx.clone(), who.id.clone(), auto_accept.clone());
         let server=thread::spawn(move || {
             let active = Arc::new(AtomicUsize::new(0));
@@ -222,8 +267,9 @@ impl Network {
                         if active.load(Ordering::Relaxed) >= 8 { continue; }
                         active.fetch_add(1, Ordering::Relaxed);
                         let (t, dir, own, a, accept) = (t.clone(), dir.clone(), own.clone(), active.clone(), accept.clone());
+                        let downloads=server_downloads.read().unwrap().clone();
                         thread::spawn(move || {
-                            if let Err(e) = incoming(s, addr.ip(), &t, &dir, &own, &accept) { report(&t, e); }
+                            if let Err(e) = incoming_with_downloads(s, addr.ip(), &t, &dir, &own, &accept,&downloads) { report(&t, e); }
                             a.fetch_sub(1, Ordering::Relaxed);
                         });
                     }
@@ -232,8 +278,9 @@ impl Network {
                 }
             }
         });
-        Ok(Self { listeners:vec![discovery,server],stop, who, shared_who, auto_accept, known, tx })
+        Ok(Self { downloads,listeners:vec![discovery,server],stop, who, shared_who, auto_accept, known, tx })
     }
+    pub fn set_downloads(&self,policy:DownloadSettings){*self.downloads.write().unwrap()=policy;}
     pub fn remember(&self,ip:IpAddr){remember_ip(&self.known,ip);}
     pub fn set_auto_accept(&self, value: bool) { self.auto_accept.store(value, Ordering::Relaxed); }
     pub fn send_queued(&self, peer: Peer, id: String, text: String) {
@@ -330,6 +377,9 @@ impl Drop for TransferGuard {
     fn drop(&mut self) { if let Some(set) = ACTIVE_TRANSFERS.get() { set.lock().unwrap().remove(&self.0); } }
 }
 fn receive_resumable(s: &mut TcpStream, peer: Peer, spec: crate::transfer::Spec, tx: &SyncSender<Event>, dir: &Path, own: &str, auto_accept: &AtomicBool) -> io::Result<()> {
+    receive_resumable_with_downloads(s,peer,spec,tx,dir,own,auto_accept,&DownloadSettings::default())
+}
+fn receive_resumable_with_downloads(s: &mut TcpStream, peer: Peer, spec: crate::transfer::Spec, tx: &SyncSender<Event>, dir: &Path, own: &str, auto_accept: &AtomicBool, downloads:&DownloadSettings) -> io::Result<()> {
     use crate::{storage, transfer};
     if Uuid::parse_str(&spec.id).is_err() || !safe_name(&spec.name) || spec.len > FILE_MAX || !transfer::valid_hash(&spec.hash) ||
         spec.group.as_ref().map(|g| !g.valid(&peer.who.id,own)).unwrap_or(false) {
@@ -343,8 +393,7 @@ fn receive_resumable(s: &mut TcpStream, peer: Peer, spec: crate::transfer::Spec,
     let resume_dir = dir.with_file_name("partial");
     fs::create_dir_all(&resume_dir)?;
     let meta_path = resume_dir.join(format!("{key}.json"));
-    let part = resume_dir.join(format!("{key}.part"));
-    let dest = dir.join(format!("{key}_{}",spec.name));
+    let route_path=resume_dir.join(format!("{key}.route.json"));
     if meta_path.exists() {
         let old: transfer::Spec = storage::load(&meta_path)?;
         if old != spec { s.write_all(&[2])?; return Ok(()); }
@@ -359,8 +408,14 @@ fn receive_resumable(s: &mut TcpStream, peer: Peer, spec: crate::transfer::Spec,
                 Err(_) => return Err(invalid("Offer expired")),
             }
         }
-        storage::save(&meta_path,&spec)?;
     }
+    let target=match receive_directory(dir,&meta_path,&route_path,downloads,&peer.who).and_then(|p|{fs::create_dir_all(&p)?;Ok(p)}){
+        Ok(p)=>p,Err(e)=>{s.write_all(&[3])?;return Err(io::Error::new(e.kind(),format!("Папка загрузок недоступна: {e}")));}
+    };
+    if !meta_path.exists(){storage::save(&meta_path,&spec)?;}
+    // Keep temporary data on the same volume as the destination for an atomic rename.
+    let part=if target==dir{resume_dir.join(format!("{key}.part"))}else{target.join(format!(".druzhok-{key}.part"))};
+    let dest=target.join(format!("{key}_{}",spec.name));
     let already_complete=dest.exists();
     let offset = if already_complete {
         if fs::metadata(&dest)?.len() != spec.len || transfer::hash_file(&dest)? != spec.hash { s.write_all(&[2])?; return Ok(()); }
@@ -555,6 +610,23 @@ mod tests {
         worker.join().unwrap().unwrap();
         assert_eq!(fs::read(dir.join(format!("{key}_{}",spec.name))).unwrap(),data);
         assert_eq!(fs::read_dir(root.join("inbox")).unwrap().count(),1);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn downloads_route_survives_policy_change_and_legacy_resume(){
+        let root=std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let default=root.join("received");let first=root.join("first");let second=root.join("second");
+        let meta=root.join("meta.json");let route=root.join("route.json");
+        let mut who=Identity{id:Uuid::new_v4().to_string(),name:"Tablet / test".into()};
+        let policy=DownloadSettings{folder:Some(first.clone()),per_device:true};
+        let target=receive_directory(&default,&meta,&route,&policy,&who).unwrap();
+        assert_eq!(target.parent(),Some(first.as_path()));fs::create_dir_all(&target).unwrap();
+        assert!(target.file_name().unwrap().to_string_lossy().ends_with(&who.id));
+        who.name="Renamed".into();assert_eq!(policy.directory(&default,&who),target);
+        let next=DownloadSettings{folder:Some(second.clone()),per_device:false};
+        assert_eq!(receive_directory(&default,&meta,&route,&next,&who).unwrap(),target);
+        fs::write(&meta,b"legacy").unwrap();fs::remove_file(&route).unwrap();
+        assert_eq!(receive_directory(&default,&meta,&route,&next,&who).unwrap(),default);
         fs::remove_dir_all(root).unwrap();
     }
     #[test] fn receiver_does_not_accept_unwritable_partial(){
