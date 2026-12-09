@@ -159,3 +159,7 @@ mod tests {
     }
     #[test] fn limited_mode_uses_buffer() { assert_eq!(round_trip(1000, 19, 65537),Mode::Buffered); }
 }
+
+static FORCE_BUFFERED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+pub fn fallback_required()->bool{FORCE_BUFFERED.load(std::sync::atomic::Ordering::Relaxed)}
+pub fn require_fallback(){FORCE_BUFFERED.store(true,std::sync::atomic::Ordering::Relaxed);}

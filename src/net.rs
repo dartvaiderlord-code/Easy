@@ -337,7 +337,7 @@ fn receive_resumable(s: &mut TcpStream, peer: Peer, spec: crate::transfer::Spec,
     }
     let key = format!("{}_{}",peer.who.id,spec.id);
     let active = ACTIVE_TRANSFERS.get_or_init(|| std::sync::Mutex::new(Default::default()));
-    if !active.lock().unwrap().insert(key.clone()) { return Err(invalid("Transfer already active")); }
+    if !active.lock().unwrap().insert(key.clone()) { s.write_all(&[3])?; return Ok(()); }
     let _guard = TransferGuard(key.clone());
     fs::create_dir_all(dir)?;
     let resume_dir = dir.with_file_name("partial");
@@ -361,18 +361,23 @@ fn receive_resumable(s: &mut TcpStream, peer: Peer, spec: crate::transfer::Spec,
         }
         storage::save(&meta_path,&spec)?;
     }
-    let offset = if dest.exists() {
+    let already_complete=dest.exists();
+    let offset = if already_complete {
         if fs::metadata(&dest)?.len() != spec.len || transfer::hash_file(&dest)? != spec.hash { s.write_all(&[2])?; return Ok(()); }
         spec.len
-    } else { transfer::resume_offset(&part,spec.len)? };
+    } else { match transfer::resume_offset(&part,spec.len){Ok(n)=>n,Err(e)=>{s.write_all(&[3])?;return Err(e);}} };
+    // Do not advertise readiness until the destination can actually be opened.
+    let mut output=if already_complete{None}else{match OpenOptions::new().create(true).append(true).open(&part){
+        Ok(file)=>Some(file),Err(e)=>{s.write_all(&[3])?;return Err(io::Error::new(e.kind(),format!("Не удалось открыть файл для приёма: {e}")));}
+    }};
+    s.set_read_timeout(Some(Duration::from_secs(120)))?;
     s.write_all(&[1])?;
     s.write_all(&offset.to_be_bytes())?;
-    if !dest.exists() {
-        let mut file = OpenOptions::new().create(true).append(true).open(&part)?;
+    if let Some(mut file)=output.take(){
         let result = copy_stream(&mut *s, &mut file, spec.len-offset, 0, |done,mbps| emit(tx,Event::Progress { peer:peer.who.id.clone(),done:offset+done,total:spec.len,mbps }));
         // Keep complete written blocks on failure. The next session uses the actual length.
         file.sync_all()?;
-        result?;
+        result.map_err(|e|io::Error::new(e.kind(),format!("Приём файла прерван: {e}")))?;
         drop(file);
         if transfer::hash_file(&part)? != spec.hash {
             fs::remove_file(&part)?;
@@ -401,15 +406,17 @@ fn send_resumable_inner(who: &Identity, peer: &Peer, id: &str, path: &Path, name
     }
     let hash = match transfer::hash_file(path) { Ok(h)=>h,Err(e)=>return Outcome::Paused(e.to_string()) };
     let spec = transfer::Spec { id:id.into(),name:name.into(),len,hash,group,time };
-    let run = (|| -> io::Result<Outcome> {
+    let mut native_failed=false;
+    let mut run = |buffered:bool| -> io::Result<Outcome> {
         let mut s = connect(peer)?;
         // Allow a slow device to hash the completed file before confirming.
         s.set_read_timeout(Some(Duration::from_secs(600)))?;
-        send_header(&mut s,who.clone(),Body::ResumeFile(spec))?;
+        send_header(&mut s,who.clone(),Body::ResumeFile(spec.clone()))?;
         let mut status = [0]; s.read_exact(&mut status)?;
         match status[0] {
             0 => return Ok(Outcome::Paused("Получатель отклонил файл".into())),
-            2 => return Ok(Outcome::Paused("Метаданные передачи не совпадают".into())),
+            2 => return Ok(Outcome::Paused("Получатель отклонил метаданные или контрольную сумму".into())),
+            3 => return Ok(Outcome::Retry("Получатель занят или не смог открыть файл для записи".into())),
             1 => {},
             _ => return Err(invalid("Invalid resume response")),
         }
@@ -418,21 +425,28 @@ fn send_resumable_inner(who: &Identity, peer: &Peer, id: &str, path: &Path, name
         if offset>len { return Ok(Outcome::Paused("Некорректная позиция докачки".into())); }
         file.seek(SeekFrom::Start(offset))?;
         emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset,total:len,mbps:0.0});
-        crate::zero_copy::send(&mut file,&mut s,len-offset,limit,|done,mbps|emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset+done,total:len,mbps}))?;
+        let progress=|done,mbps|emit(tx,Event::FileProgress {peer:peer.who.id.clone(),id:id.into(),done:offset+done,total:len,mbps});
+        if buffered{copy_stream(&mut file,&mut s,len-offset,limit,progress)?;}
+        else if let Err(e)=crate::zero_copy::send(&mut file,&mut s,len-offset,limit,progress){native_failed=true;return Err(e);}
+        // A final ACK is sent only after the receiver verifies and persists the file.
         s.read_exact(&mut status)?;
         match status[0] {
             1 => Ok(Outcome::Done),
             2 => Ok(Outcome::Paused("Контрольная сумма не совпала; повторите передачу".into())),
             _ => Err(invalid("Invalid file acknowledgement")),
         }
-    })();
-    run.unwrap_or_else(|e|Outcome::Retry(e.to_string()))
+    };
+    // Android uses the safe buffered path by default; it still streams in 1 MiB blocks.
+    // A native failure on desktop disables acceleration for subsequent attempts in this process.
+    let result=run(cfg!(target_os="android")||crate::zero_copy::fallback_required());
+    if native_failed{crate::zero_copy::require_fallback();}
+    result.unwrap_or_else(|e|Outcome::Retry(format!("Соединение с получателем прервано: {e}")))
 }
 fn connect(peer: &Peer) -> io::Result<TcpStream> {
     let s = TcpStream::connect_timeout(&SocketAddr::new(peer.addr, PORT), Duration::from_secs(5))?;
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(Duration::from_secs(100)))?;
-    s.set_write_timeout(Some(Duration::from_secs(30)))?;
+    s.set_write_timeout(Some(Duration::from_secs(120)))?;
     Ok(s)
 }
 fn send_one(who: &Identity, peer: &Peer, path: PathBuf, limit: u32, tx: &SyncSender<Event>) -> io::Result<()> {
@@ -507,6 +521,27 @@ mod tests {
         let dest=dir.join(format!("{}_{}_{}",peer.who.id,spec.id,spec.name));
         assert_eq!(fs::read(dest).unwrap(),data);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn receiver_does_not_accept_unwritable_partial(){
+        let root=std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let dir=root.join("received");
+        let partial=root.join("partial");
+        fs::create_dir_all(&partial).unwrap();
+        let peer=Peer{who:Identity{id:Uuid::new_v4().to_string(),name:"phone".into()},addr:"127.0.0.1".parse().unwrap()};
+        let spec=crate::transfer::Spec{id:Uuid::new_v4().to_string(),name:"test.bin".into(),len:1024*1024,hash:"0".repeat(64),group:None,time:1};
+        let key=format!("{}_{}",peer.who.id,spec.id);
+        // A directory at the partial file path must never be treated as a writable file.
+        fs::create_dir(partial.join(format!("{key}.part"))).unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let worker=thread::spawn(move||{
+            let (mut socket,_)=listener.accept().unwrap();
+            let (tx,_rx)=mpsc::sync_channel(32);
+            receive_resumable(&mut socket,peer,spec,&tx,&dir,"receiver",&AtomicBool::new(true))
+        });
+        let mut socket=TcpStream::connect(addr).unwrap();socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut status=[0];socket.read_exact(&mut status).unwrap();assert_eq!(status,[3]);
+        assert!(worker.join().unwrap().is_err());fs::remove_dir_all(root).unwrap();
     }
     #[test] fn tiny_and_empty_transfers() {
         let mut out = Vec::new();
