@@ -85,3 +85,19 @@ pub fn startup_error(text:&str){
     let title:Vec<u16>="Дружок".encode_utf16().chain(Some(0)).collect();
     unsafe{MessageBoxW(0,body.as_ptr(),title.as_ptr(),0x10);}
 }
+
+#[cfg(test)]
+mod instance_tests{
+    use super::*;
+    #[test]
+    fn second_launch_signals_existing_instance_and_lock_releases(){
+        let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let first=single_instance(&root).unwrap().expect("first instance");
+        assert!(single_instance(&root).unwrap().is_none());
+        assert!(take_activation(&root));
+        assert!(!take_activation(&root));
+        drop(first);
+        drop(single_instance(&root).unwrap().expect("instance after exit"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

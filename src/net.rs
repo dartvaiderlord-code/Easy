@@ -541,6 +541,7 @@ fn send_one(who: &Identity, peer: &Peer, path: PathBuf, limit: u32, tx: &SyncSen
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn port_conflict_has_actionable_message(){let msg=startup_message(&io::Error::new(io::ErrorKind::AddrInUse,"busy"));assert!(msg.contains("45871")&&msg.contains("тре"));}
     #[test] fn beacon_backwards_compatible() {
         let who=Identity{id:Uuid::new_v4().to_string(),name:"phone".into()};
         let old=serde_json::json!({"magic":MAGIC,"who":who});
@@ -645,17 +646,17 @@ mod tests {
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let addr=listener.local_addr().unwrap();let (rx_dir,own)=(dir.clone(),peer.who.id.clone());
         let worker=thread::spawn(move||{
-            let (socket,addr)=listener.accept().unwrap();
+            let (socket,addr)=listener.accept().unwrap();socket.set_nonblocking(true).unwrap();
             let (tx,_rx)=mpsc::sync_channel(64);
             incoming_with_downloads(socket,addr.ip(),&tx,&rx_dir,&own,&AtomicBool::new(true),&first)
         });
         let mut socket=TcpStream::connect(addr).unwrap();socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         send_header(&mut socket,who.clone(),Body::ResumeFile(spec.clone())).unwrap();
         let mut ready=[0u8;9];socket.read_exact(&mut ready).unwrap();assert_eq!(ready,[1,0,0,0,0,0,0,0,0]);
-        socket.write_all(&data[..1024*1024]).unwrap();drop(socket);
+        socket.write_all(&data[..12345]).unwrap();socket.shutdown(std::net::Shutdown::Write).unwrap();drop(socket);
         assert!(worker.join().unwrap().is_err());
         let part=target.join(format!(".druzhok-{key}.part"));
-        assert_eq!(fs::metadata(&part).unwrap().len(),1024*1024);
+        assert_eq!(fs::metadata(&part).unwrap().len(),12345);
         let second=DownloadSettings{folder:Some(root.join("second")),per_device:false};
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let addr=listener.local_addr().unwrap();let (rx_dir,own)=(dir.clone(),peer.who.id.clone());
