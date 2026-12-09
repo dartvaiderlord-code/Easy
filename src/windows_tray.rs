@@ -1,9 +1,42 @@
 use eframe::egui;
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent, MouseButton, MouseButtonState, menu::{Menu, MenuItem, MenuEvent}};
+use std::sync::{Arc,atomic::{AtomicU8,AtomicBool,Ordering}};
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Action { Open, Quit }
-pub struct Tray { _icon: TrayIcon, open: MenuItem, quit: MenuItem, notifications:std::sync::mpsc::SyncSender<(String,String)> }
+const OPEN:u8=1;
+const QUIT:u8=2;
+#[derive(Default)]
+struct Commands { pending:AtomicU8, stopped:AtomicBool }
+impl Commands {
+    fn enqueue(&self,action:Action){self.pending.fetch_max(match action{Action::Open=>OPEN,Action::Quit=>QUIT},Ordering::AcqRel);}
+    fn take(&self)->Option<Action>{match self.pending.swap(0,Ordering::AcqRel){OPEN=>Some(Action::Open),QUIT=>Some(Action::Quit),_=>None}}
+}
+#[link(name="user32")]
+extern "system" {
+    fn ShowWindowAsync(hwnd:isize,cmd:i32)->i32;
+    fn SetForegroundWindow(hwnd:isize)->i32;
+    fn IsWindow(hwnd:isize)->i32;
+    fn IsWindowVisible(hwnd:isize)->i32;
+    fn IsIconic(hwnd:isize)->i32;
+}
+fn wake_window(hwnd:isize,action:Action,ctx:&egui::Context,commands:&Commands){
+    if commands.stopped.load(Ordering::Acquire){return;}
+    commands.enqueue(action);
+    // Hidden windows may not receive egui update calls. Wake the actual HWND.
+    unsafe{
+        if IsWindow(hwnd)!=0{
+            if IsIconic(hwnd)!=0{ShowWindowAsync(hwnd,9);}
+            else if IsWindowVisible(hwnd)==0{ShowWindowAsync(hwnd,5);}
+            if action==Action::Open{SetForegroundWindow(hwnd);}
+        }
+    }
+    ctx.request_repaint();
+}
+pub struct Tray { _icon: TrayIcon, _open: MenuItem, _quit: MenuItem, commands:Arc<Commands>, notifications:std::sync::mpsc::SyncSender<(String,String)> }
+impl Drop for Tray{fn drop(&mut self){self.commands.stopped.store(true,Ordering::Release);}}
+
 impl Tray {
-    pub fn new(ctx: &egui::Context) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(ctx: &egui::Context, hwnd:isize, data:&std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
         let menu = Menu::new();
         let open = MenuItem::new("Открыть Дружок", true, None);
         let quit = MenuItem::new("Выйти", true, None);
@@ -13,9 +46,27 @@ impl Tray {
         let icon = TrayIconBuilder::new().with_tooltip("Дружок · локальная сеть")
             .with_icon(Icon::from_rgba(rgba, 32, 32)?).with_menu(Box::new(menu))
             .with_menu_on_left_click(false).build()?;
-        // Poll the standard event channels in the regular repaint loop.
-        // The tray also remains visible while the main window is open.
-        let _ = ctx;
+        let commands=Arc::new(Commands::default());
+        let open_id=open.id().clone();let quit_id=quit.id().clone();
+        let menu_ctx=ctx.clone();let menu_commands=commands.clone();
+        MenuEvent::set_event_handler(Some(move|e:MenuEvent|{
+            let action=if e.id==quit_id{Action::Quit}else if e.id==open_id{Action::Open}else{return;};
+            wake_window(hwnd,action,&menu_ctx,&menu_commands);
+        }));
+        let icon_ctx=ctx.clone();let icon_commands=commands.clone();
+        TrayIconEvent::set_event_handler(Some(move|e:TrayIconEvent|{
+            if matches!(e,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}|TrayIconEvent::DoubleClick{button:MouseButton::Left,..}){
+                wake_window(hwnd,Action::Open,&icon_ctx,&icon_commands);
+            }
+        }));
+        // Second process activation also works without a rendering callback.
+        let activation_ctx=ctx.clone();let activation_commands=commands.clone();let data=data.to_path_buf();
+        std::thread::spawn(move||{
+            while !activation_commands.stopped.load(Ordering::Acquire){
+                if take_activation(&data){wake_window(hwnd,Action::Open,&activation_ctx,&activation_commands);}
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        });
         let (notifications,rx)=std::sync::mpsc::sync_channel::<(String,String)>(32);
         std::thread::spawn(move||{
             let mut registered=false;
@@ -24,20 +75,10 @@ impl Tray {
                 if registered{if let Err(e)=tauri_winrt_notification::Toast::new("Easy.Local").title(&sender).text1(&body).show(){eprintln!("Дружок notifications: {e}");}}
             }
         });
-        Ok(Self { _icon: icon, open, quit, notifications })
+        Ok(Self { _icon: icon, _open:open, _quit:quit, commands, notifications })
     }
     pub fn notify(&self,sender:&str,body:&str){let _=self.notifications.try_send((sender.to_owned(),body.to_owned()));}
-    pub fn poll(&self) -> Option<Action> {
-        let mut action = None;
-        while let Ok(e) = MenuEvent::receiver().try_recv() {
-            if &e.id == self.quit.id() { return Some(Action::Quit); }
-            if &e.id == self.open.id() { action = Some(Action::Open); }
-        }
-        while let Ok(e) = TrayIconEvent::receiver().try_recv() {
-            if matches!(e, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) { action = Some(Action::Open); }
-        }
-        action
-    }
+    pub fn poll(&self) -> Option<Action> {self.commands.take()}
 }
 pub fn autostart(enabled: bool) -> std::io::Result<()> {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -89,6 +130,8 @@ pub fn startup_error(text:&str){
 #[cfg(test)]
 mod instance_tests{
     use super::*;
+    #[test]
+    fn quit_takes_priority_over_open(){let c=Commands::default();c.enqueue(Action::Open);c.enqueue(Action::Quit);c.enqueue(Action::Open);assert_eq!(c.take(),Some(Action::Quit));assert_eq!(c.take(),None);c.enqueue(Action::Open);assert_eq!(c.take(),Some(Action::Open));}
     #[test]
     fn second_launch_signals_existing_instance_and_lock_releases(){
         let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

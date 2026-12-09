@@ -113,7 +113,21 @@ struct Easy {
     background_initialized: bool,
 }
 impl Easy {
-    fn new(cc: &eframe::CreationContext<'_>, data: PathBuf) -> Self {Self::new_context(&cc.egui_ctx,data)}
+    fn new(cc: &eframe::CreationContext<'_>, data: PathBuf) -> Self {
+        let mut app=Self::new_context(&cc.egui_ctx,data);
+        #[cfg(target_os="windows")]
+        {
+            use raw_window_handle::{HasWindowHandle,RawWindowHandle};
+            if let Ok(handle)=cc.window_handle(){
+                if let RawWindowHandle::Win32(win)=handle.as_raw(){
+                    app.tray=match windows_tray::Tray::new(&cc.egui_ctx,win.hwnd.get(),&app.data){
+                        Ok(tray)=>Some(tray),Err(e)=>{app.status=format!("Системный трей недоступен: {e}");None}
+                    };
+                }
+            }
+        }
+        app
+    }
     fn new_context(ctx:&egui::Context,data:PathBuf)->Self {
         let _ = std::fs::create_dir_all(&data);
         let who = net::identity(&data);
@@ -137,7 +151,7 @@ impl Easy {
         ctx.set_style(style);
         apply_theme(ctx, saved.dark);
         #[cfg(target_os = "windows")]
-        let tray = windows_tray::Tray::new(ctx).ok();
+        let tray = None;
         let device_icons:HashMap<String,u8>=storage::load(&data.join("device-icons.json")).unwrap_or_default();
         Self { net, rx, chats, device_icons, device_icon_target:None, message_picks:Default::default(),file_picks:Default::default(),selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
             context_target:None, confirm_delete:None,
@@ -985,7 +999,7 @@ impl Easy {
     }
     #[cfg(target_os = "windows")]
     fn poll_tray(&mut self, ctx: &egui::Context) {
-        if windows_tray::take_activation(&self.data){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}
+        if self.tray.is_none()&&windows_tray::take_activation(&self.data){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}
         if let Some(tray) = &self.tray {
             match tray.poll() {
                 Some(windows_tray::Action::Open) => {
@@ -995,7 +1009,9 @@ impl Easy {
                 }
                 Some(windows_tray::Action::Quit) => {
                     self.quitting = true;
+                    self.save_settings();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
                 }
                 None => {}
             }
@@ -1396,7 +1412,9 @@ impl eframe::App for Easy {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll(ctx);
         #[cfg(target_os = "windows")]
-        self.poll_tray(ctx);
+        {self.poll_tray(ctx);if self.quitting{return;}}
+        #[cfg(not(target_os="android"))]
+        if ctx.theme()!=(if self.dark{egui::Theme::Dark}else{egui::Theme::Light}){apply_theme(ctx,self.dark);}
         #[cfg(target_os = "android")]
         self.poll_android_files();
         #[cfg(target_os="android")]
@@ -1761,6 +1779,8 @@ fn avatar_color(i: u8) -> Color32 {
 }
 fn accent(dark: bool) -> Color32 { if dark { Color32::from_rgb(162,211,137) } else { Color32::from_rgb(55,105,38) } }
 fn apply_theme(ctx:&egui::Context,dark:bool){
+    let theme=if dark{egui::Theme::Dark}else{egui::Theme::Light};
+    ctx.set_theme(theme);
     let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
     v.panel_fill=if dark{Color32::from_rgb(46,46,49)}else{Color32::from_rgb(247,247,245)};
     v.window_fill=if dark{Color32::from_rgb(51,51,55)}else{Color32::WHITE};
@@ -1774,9 +1794,9 @@ fn apply_theme(ctx:&egui::Context,dark:bool){
     v.widgets.active.bg_fill=if dark{Color32::from_rgb(61,100,66)}else{Color32::from_rgb(207,230,180)};
     v.widgets.open.bg_fill=v.widgets.active.bg_fill;
     for w in [&mut v.widgets.inactive,&mut v.widgets.hovered,&mut v.widgets.active]{w.corner_radius=egui::CornerRadius::same(12);}
-    ctx.set_visuals(v);
+    ctx.set_visuals_of(theme,v);
     #[cfg(not(target_os="android"))]
-    {let mut style=(*ctx.style()).clone();for (kind,font) in &mut style.text_styles{font.size=match kind{egui::TextStyle::Heading=>21.0,egui::TextStyle::Small=>13.0,_=>15.0};}style.spacing.item_spacing=egui::vec2(9.0,8.0);style.spacing.interact_size.y=28.0;ctx.set_style(style);}
+    ctx.style_mut_of(theme,|style|{for (kind,font) in &mut style.text_styles{font.size=match kind{egui::TextStyle::Heading=>21.0,egui::TextStyle::Small=>13.0,_=>15.0};}style.spacing.item_spacing=egui::vec2(9.0,8.0);style.spacing.interact_size.y=28.0;});
 }
 #[cfg(not(target_os = "android"))]
 fn open_media(path: &std::path::Path) -> std::io::Result<()> {
@@ -1833,5 +1853,22 @@ fn android_log(message: &str) {
     extern "C" { fn __android_log_write(priority: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32; }
     if let Ok(message) = std::ffi::CString::new(message) {
         unsafe { __android_log_write(4, b"EasyRust\0".as_ptr().cast(), message.as_ptr()); }
+    }
+}
+
+#[cfg(all(test,not(target_os="android")))]
+mod theme_tests{
+    use super::*;
+    #[test]
+    fn saved_theme_wins_over_system_theme_on_first_frame(){
+        for dark in [true,false]{
+            let ctx=egui::Context::default();apply_theme(&ctx,dark);
+            let expected=if dark{egui::Theme::Dark}else{egui::Theme::Light};
+            let opposite=if dark{egui::Theme::Light}else{egui::Theme::Dark};
+            let _=ctx.run(egui::RawInput{system_theme:Some(opposite),..Default::default()},|ctx|{
+                assert_eq!(ctx.theme(),expected);assert_eq!(ctx.style().visuals.dark_mode,dark);
+                assert_eq!(ctx.style().visuals.panel_fill,if dark{Color32::from_rgb(46,46,49)}else{Color32::from_rgb(247,247,245)});
+            });
+        }
     }
 }
