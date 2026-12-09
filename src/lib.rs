@@ -434,7 +434,6 @@ impl Easy {
                 });
             }
         });
-        if let Some(action)=delete_request{self.confirm_delete=Some(action);self.message_picks.clear();}
         if let Some(mid)=retry_file {
             if let Some(e)=self.groups[i].messages.iter_mut().find(|e|e.packet.id==mid) {e.file_errors.clear();}
             self.save_groups();
@@ -670,11 +669,11 @@ impl Easy {
                 if click.secondary_clicked(){self.context_target=Some(ContextTarget::Chat(k.clone()));}
                 #[cfg(not(target_os="android"))]
                 click.context_menu(|ui|{
-                    if ui.button("Открыть чат").clicked(){self.gallery=false;self.selected=Some(k.clone());self.message_picks.clear();self.file_picks.clear();self.draft.clear();self.chat_search.clear();ui.close_menu();}
+                    if ui.button("Открыть чат").clicked(){self.gallery=false;self.group_selected=None;self.selected=Some(k.clone());self.message_picks.clear();self.file_picks.clear();self.draft.clear();self.chat_search.clear();self.show_files=false;self.chat_filter_open=false;self.chat_menu=false;ui.close_menu();}
                     if ui.button("Файлы устройства").clicked(){folder_clicked=true;ui.close_menu();}
                     if ui.button("Изменить иконку").clicked(){self.device_icon_target=Some(k.clone());ui.close_menu();}
                     ui.separator();
-                    ui.menu_button("Удалить чат…",|ui|{if ui.button("Удалить локальную историю").clicked(){self.confirm_delete=Some(LocalAction::Chat(k.clone()));ui.close_menu();}});
+                    if ui.button("Удалить чат…").clicked(){self.confirm_delete=Some(LocalAction::Chat(k.clone()));ui.close_menu();}
                 });
                 if folder_clicked{self.group_selected=None;self.open_gallery(Some(k.clone()),true);}
                 if click.clicked()&&!click.secondary_clicked(){self.message_picks.clear();self.file_picks.clear();self.gallery=false;self.group_selected=None;self.selected=Some(k);self.chat_search.clear();self.show_files=false;self.chat_menu=false;self.chat_filter_open=false;self.draft.clear();}
@@ -1306,6 +1305,7 @@ impl Easy {
             }
             self.inline_selection=selection.map(|s|(id.clone(),s));
         }
+        if let Some(action)=delete_request{self.confirm_delete=Some(action);self.message_picks.clear();}
         if let Some(mid)=retry_file {
             if let Some(m)=self.chats.get_mut(&id).and_then(|c|c.messages.iter_mut().find(|m|m.id.as_deref()==Some(mid.as_str()))) {m.file_error=None;}
             self.save_history();

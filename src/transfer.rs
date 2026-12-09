@@ -26,7 +26,8 @@ pub fn valid_hash(hash: &str) -> bool { hash.len() == 64 && hash.bytes().all(|b|
 // A prefix survives network errors. Never append beyond the announced size.
 pub fn resume_offset(path: &Path, len: u64) -> io::Result<u64> {
     let n = match std::fs::metadata(path) {
-        Ok(m) => m.len(),
+        Ok(m) if m.is_file() => m.len(),
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData,"Partial path is not a regular file")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
         Err(e) => return Err(e),
     };

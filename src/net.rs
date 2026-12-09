@@ -399,6 +399,9 @@ fn receive_resumable(s: &mut TcpStream, peer: Peer, spec: crate::transfer::Spec,
     Ok(())
 }
 fn send_resumable_inner(who: &Identity, peer: &Peer, id: &str, path: &Path, name: &str, len: u64, group: Option<crate::groups::GroupInfo>, time: u64, limit: u32, tx: &SyncSender<Event>) -> crate::transfer::Outcome {
+    send_resumable_via(who,peer,id,path,name,len,group,time,limit,tx,cfg!(target_os="android")||crate::zero_copy::fallback_required(),||connect(peer))
+}
+fn send_resumable_via(who:&Identity,peer:&Peer,id:&str,path:&Path,name:&str,len:u64,group:Option<crate::groups::GroupInfo>,time:u64,limit:u32,tx:&SyncSender<Event>,buffered:bool,connect_to:impl Fn()->io::Result<TcpStream>)->crate::transfer::Outcome{
     use crate::transfer::{self, Outcome};
     let mut file = match File::open(path) { Ok(f)=>f,Err(e)=>return Outcome::Paused(format!("Исходный файл: {e}")) };
     if !safe_name(name) || len > FILE_MAX || file.metadata().map(|m|!m.is_file() || m.len()!=len).unwrap_or(true) {
@@ -407,8 +410,8 @@ fn send_resumable_inner(who: &Identity, peer: &Peer, id: &str, path: &Path, name
     let hash = match transfer::hash_file(path) { Ok(h)=>h,Err(e)=>return Outcome::Paused(e.to_string()) };
     let spec = transfer::Spec { id:id.into(),name:name.into(),len,hash,group,time };
     let mut native_failed=false;
-    let mut run = |buffered:bool| -> io::Result<Outcome> {
-        let mut s = connect(peer)?;
+    let mut run = || -> io::Result<Outcome> {
+        let mut s = connect_to()?;
         // Allow a slow device to hash the completed file before confirming.
         s.set_read_timeout(Some(Duration::from_secs(600)))?;
         send_header(&mut s,who.clone(),Body::ResumeFile(spec.clone()))?;
@@ -438,7 +441,7 @@ fn send_resumable_inner(who: &Identity, peer: &Peer, id: &str, path: &Path, name
     };
     // Android uses the safe buffered path by default; it still streams in 1 MiB blocks.
     // A native failure on desktop disables acceleration for subsequent attempts in this process.
-    let result=run(cfg!(target_os="android")||crate::zero_copy::fallback_required());
+    let result=run();
     if native_failed{crate::zero_copy::require_fallback();}
     result.unwrap_or_else(|e|Outcome::Retry(format!("Соединение с получателем прервано: {e}")))
 }
@@ -520,6 +523,38 @@ mod tests {
         }
         let dest=dir.join(format!("{}_{}_{}",peer.who.id,spec.id,spec.name));
         assert_eq!(fs::read(dest).unwrap(),data);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn buffered_sender_delivers_and_resumes_with_verified_bytes(){
+        use crate::transfer::{Spec,Outcome};
+        let root=std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let data:Vec<u8>=(0..3*1024*1024+53).map(|i|(i%251) as u8).collect();
+        let src=root.join("source.bin");fs::write(&src,&data).unwrap();
+        let who=Identity{id:Uuid::new_v4().to_string(),name:"Android".into()};
+        let peer=Peer{who:Identity{id:Uuid::new_v4().to_string(),name:"Windows".into()},addr:"127.0.0.1".parse().unwrap()};
+        let id=Uuid::new_v4().to_string();
+        let spec=Spec{id:id.clone(),name:"файл.bin".into(),len:data.len() as u64,hash:crate::transfer::hash_file(&src).unwrap(),group:None,time:1};
+        let dir=root.join("received");
+        let partial=root.join("partial");fs::create_dir_all(&partial).unwrap();
+        let key=format!("{}_{}",who.id,id);
+        crate::storage::save(&partial.join(format!("{key}.json")),&spec).unwrap();
+        fs::write(partial.join(format!("{key}.part")),&data[..1024*1024]).unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();let (rx_dir,own)=(dir.clone(),peer.who.id.clone());
+        let worker=thread::spawn(move||{
+            let (socket,addr)=listener.accept().unwrap();
+            let (tx,_rx)=mpsc::sync_channel(64);
+            incoming(socket,addr.ip(),&tx,&rx_dir,&own,&AtomicBool::new(true))
+        });
+        let (tx,_rx)=mpsc::sync_channel(64);
+        let outcome=send_resumable_via(&who,&peer,&id,&src,&spec.name,spec.len,None,1,0,&tx,true,||{
+            let socket=TcpStream::connect(addr)?;socket.set_write_timeout(Some(Duration::from_secs(5)))?;Ok(socket)
+        });
+        assert!(matches!(outcome,Outcome::Done),"{outcome:?}");
+        worker.join().unwrap().unwrap();
+        assert_eq!(fs::read(dir.join(format!("{key}_{}",spec.name))).unwrap(),data);
+        assert_eq!(fs::read_dir(root.join("inbox")).unwrap().count(),1);
         fs::remove_dir_all(root).unwrap();
     }
     #[test] fn receiver_does_not_accept_unwritable_partial(){
