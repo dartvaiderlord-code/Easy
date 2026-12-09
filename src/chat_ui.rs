@@ -17,10 +17,13 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let stroke=Stroke::new(1.8,color);
     match name {
         "mic" => {
-            p.rect_filled(egui::Rect::from_center_size(at(0.0,-4.0),Vec2::new(7.0,13.0)),4.0,color);
-            p.line(vec![at(-8.0,-2.0),at(-8.0,2.0),at(-5.0,6.0),at(0.0,8.0),at(5.0,6.0),at(8.0,2.0),at(8.0,-2.0)],stroke);
-            p.line_segment([at(0.0,8.0),at(0.0,12.0)],stroke);
-            p.line_segment([at(-4.0,12.0),at(4.0,12.0)],stroke);
+            let mic_stroke=Stroke::new(1.8,color);
+            p.rect_stroke(egui::Rect::from_min_max(at(-3.8,-10.5),at(3.8,2.5)),4.0,mic_stroke,egui::StrokeKind::Inside);
+            let mut arc=vec![at(-7.0,-2.0),at(-7.0,0.0)];
+            for i in 1..=24{let a=std::f32::consts::PI*(1.0-i as f32/24.0);arc.push(at(7.0*a.cos(),7.0*a.sin()));}
+            arc.push(at(7.0,-2.0));p.line(arc,mic_stroke);
+            p.line_segment([at(0.0,7.0),at(0.0,11.0)],mic_stroke);
+            p.line_segment([at(-4.0,11.0),at(4.0,11.0)],mic_stroke);
         },
         "send" => {
             p.line(vec![at(-9.0,-8.0),at(10.0,0.0),at(-9.0,8.0),at(-5.0,0.0),at(-9.0,-8.0)],Stroke::new(2.0,color));p.line_segment([at(-5.0,0.0),at(10.0,0.0)],Stroke::new(1.7,color));
@@ -69,6 +72,23 @@ pub fn file_tile(ui:&mut egui::Ui,size:Vec2,name:&str){
     p.text(at(0.0,5.0),egui::Align2::CENTER_CENTER,ext,egui::FontId::proportional(13.0*scale),color);
 }
 
+#[cfg(not(target_os="android"))]
+pub fn message_response(ui:&mut egui::Ui,id:egui::Id,rect:egui::Rect,text:Option<&egui::Response>)->egui::Response{
+    let Some(text)=text else{return ui.interact(rect,id,egui::Sense::click());};
+    let inner=text.rect.intersect(rect);
+    if !inner.is_positive(){return ui.interact(rect,id,egui::Sense::click());}
+    let margins=[
+        egui::Rect::from_min_max(rect.min,egui::pos2(rect.max.x,inner.min.y)),
+        egui::Rect::from_min_max(egui::pos2(rect.min.x,inner.max.y),rect.max),
+        egui::Rect::from_min_max(egui::pos2(rect.min.x,inner.min.y),egui::pos2(inner.min.x,inner.max.y)),
+        egui::Rect::from_min_max(egui::pos2(inner.max.x,inner.min.y),egui::pos2(rect.max.x,inner.max.y)),
+    ];
+    let mut response=text.clone();
+    for (i,margin) in margins.into_iter().enumerate(){if margin.is_positive(){
+        response=response.union(ui.interact(margin,id.with(i),egui::Sense::click()));
+    }}
+    response
+}
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub enum Hold { None, Start, Consumed }
 #[derive(Clone)]
@@ -226,7 +246,7 @@ pub fn device_with_kind(ui:&mut egui::Ui,k:u8,size:f32) -> egui::Response {
     let at=|x:f32,y:f32|center+Vec2::new(x*q,y*q);
     let shape=|w:f32,h:f32|egui::Rect::from_center_size(center,Vec2::new(w*q,h*q));
     match k {
-        0|2=>{let w=if k==0{16.5}else{23.0};p.rect_stroke(shape(w,29.0),3.8,stroke,egui::StrokeKind::Inside);p.line_segment([at(-2.5,10.0),at(2.5,10.0)],Stroke::new(1.5*q,stroke.color));if k==0{p.line_segment([at(-2.0,-10.5),at(2.0,-10.5)],Stroke::new(1.3*q,stroke.color));}},
+        0|2=>{let (w,h,bar)=if k==0{(12.0,22.0,8.0)}else{(18.0,24.0,9.0)};let z=1.18;let body=shape(w*z,h*z);p.rect_stroke(body,2.5*q,Stroke::new(1.8*q,stroke.color),egui::StrokeKind::Inside);p.line_segment([at(-2.0*z,bar*z),at(2.0*z,bar*z)],Stroke::new(1.6*q,stroke.color));},
         3=>{p.rect_stroke(shape(24.0,17.0),2.0,stroke,egui::StrokeKind::Inside);p.line(vec![at(-12.0,8.5),at(-15.0,12.0),at(15.0,12.0),at(12.0,8.5)],stroke);},
         _=>{p.rect_stroke(egui::Rect::from_center_size(at(0.0,-3.0),Vec2::new(27.0*q,18.0*q)),3.0,stroke,egui::StrokeKind::Inside);p.line_segment([at(0.0,6.0),at(0.0,12.0)],stroke);p.line_segment([at(-7.0,12.0),at(7.0,12.0)],stroke);}
     }
