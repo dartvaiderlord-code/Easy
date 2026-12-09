@@ -45,7 +45,27 @@ fn message_stamp(m:&Message)->String{
 
 #[derive(Clone)]
 enum ContextTarget { Chat(String), Message(String,usize) }
+#[cfg(not(target_os="android"))]
+fn device_panel_width(window:f32,requested:f32)->f32{
+    requested.clamp(210.0,(window*0.42).min(window-350.0).max(210.0))
+}
+#[cfg(not(target_os="android"))]
+fn bounded_device_panel<R>(ctx:&egui::Context,requested:f32,contents:impl FnOnce(&mut egui::Ui)->R)->egui::InnerResponse<R>{
+    let width=device_panel_width(ctx.available_rect().width(),requested);
+    egui::SidePanel::left("devices-bounded-v2").exact_width(width).resizable(false).show(ctx,|ui|{
+        let rect=ui.available_rect_before_wrap();
+        // Independent layout: overflow cannot enlarge the measured panel width.
+        let mut child=ui.new_child(egui::UiBuilder::new().id_salt("device-content").max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child.set_width(rect.width());
+        let result=contents(&mut child);
+        ui.allocate_rect(rect,egui::Sense::hover());
+        result
+    })
+}
 struct Easy {
+    #[cfg(not(target_os="android"))]
+    device_sidebar_width:f32,
     net: Option<Network>, rx: Receiver<Event>, chats: HashMap<String, Chat>,
     context_target: Option<ContextTarget>, confirm_delete: Option<LocalAction>,
     device_icons:HashMap<String,u8>,
@@ -153,7 +173,10 @@ impl Easy {
         #[cfg(target_os = "windows")]
         let tray = None;
         let device_icons:HashMap<String,u8>=storage::load(&data.join("device-icons.json")).unwrap_or_default();
-        Self { net, rx, chats, device_icons, device_icon_target:None, message_picks:Default::default(),file_picks:Default::default(),selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
+        Self {
+            #[cfg(not(target_os="android"))]
+            device_sidebar_width:300.0,
+            net, rx, chats, device_icons, device_icon_target:None, message_picks:Default::default(),file_picks:Default::default(),selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
             context_target:None, confirm_delete:None,
             #[cfg(target_os="android")]
             inline_selection:None,
@@ -671,7 +694,7 @@ impl Easy {
         let query=self.search.trim().to_lowercase();
         let mut keys:Vec<_>=self.chats.keys().filter(|k|self.chats[*k].peer.who.name.to_lowercase().contains(&query)).cloned().collect();
         keys.sort_by_key(|k|(!online(&self.chats[k]),std::cmp::Reverse(self.chats[k].messages.last().map(|m|m.time).unwrap_or(0)),self.chats[k].peer.who.name.to_lowercase()));
-        let scroll=egui::ScrollArea::vertical();
+        let scroll=egui::ScrollArea::vertical().auto_shrink([false,false]);
         #[cfg(not(target_os="android"))]
         let scroll=scroll.drag_to_scroll(true);
         #[cfg(target_os="android")]
@@ -689,10 +712,10 @@ impl Easy {
                 let frame=egui::Frame::new().fill(color).corner_radius(15).inner_margin(10);
                 let mut folder_clicked=false;let mut folder_rect=None;let mut avatar_rect=None;let mut avatar_clicked=false;
                 let response=frame.show(ui,|ui|{
-                    ui.set_min_width((ui.available_width()-2.0).max(0.0));
+                    ui.set_width((ui.available_width()-2.0).max(0.0));
                     ui.horizontal(|ui|{
                         let avatar=chat_ui::device_with_kind(ui,self.peer_icon(&k,&c.peer.who.name),46.0).on_hover_text("Изменить иконку устройства");avatar_rect=Some(avatar.rect);avatar_clicked=avatar.clicked();
-                        let text_width=(ui.available_width()-50.0).max(32.0);
+                        let text_width=(ui.available_width()-42.0-ui.spacing().item_spacing.x-2.0).max(0.0);
                         ui.allocate_ui_with_layout(egui::vec2(text_width,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
                             ui.set_width(text_width);
                             ui.add(egui::Label::new(RichText::new(&c.peer.who.name).size(16.0).strong()).truncate());
@@ -1505,7 +1528,20 @@ impl eframe::App for Easy {
             ui.horizontal(|ui| { if ui.button("×").clicked() { self.status.clear(); } ui.label(&self.status); });
         }); }
         if !narrow {
+            #[cfg(target_os="android")]
             egui::SidePanel::left("devices").default_width(300.0).min_width(210.0).show(ctx, |ui| self.list(ui));
+            #[cfg(not(target_os="android"))]
+            {
+                let panel=bounded_device_panel(ctx,self.device_sidebar_width,|ui|self.list(ui));
+                // The divider is a separate explicit interaction, never derived from content width.
+                let edge=panel.response.rect.right();
+                let grab=egui::Rect::from_x_y_ranges((edge-4.0)..=(edge+4.0),panel.response.rect.y_range());
+                let layer=egui::LayerId::new(egui::Order::Foreground,egui::Id::new("devices-divider-layer"));
+                let mut divider=egui::Ui::new(ctx.clone(),egui::Id::new("devices-divider-ui"),egui::UiBuilder::new().layer_id(layer).max_rect(grab));
+                let drag=divider.interact(grab,egui::Id::new("devices-divider"),egui::Sense::drag());
+                if drag.hovered()||drag.dragged(){ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);}
+                if drag.dragged(){if let Some(pos)=drag.interact_pointer_pos(){self.device_sidebar_width=device_panel_width(safe.width(),pos.x-safe.left());ctx.request_repaint();}}
+            }
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             #[cfg(target_os="android")]
@@ -1869,6 +1905,35 @@ mod theme_tests{
                 assert_eq!(ctx.theme(),expected);assert_eq!(ctx.style().visuals.dark_mode,dark);
                 assert_eq!(ctx.style().visuals.panel_fill,if dark{Color32::from_rgb(46,46,49)}else{Color32::from_rgb(247,247,245)});
             });
+        }
+    }
+}
+
+#[cfg(all(test,not(target_os="android")))]
+mod sidebar_tests{
+    use super::*;
+    #[test]
+    fn panel_never_creeps_from_content_overflow(){
+        let ctx=egui::Context::default();
+        for dark in [false,true]{
+            apply_theme(&ctx,dark);
+            for width in [960.0,620.0,1400.0,960.0]{
+                let expected=device_panel_width(width,300.0);
+                for _ in 0..120{
+                    let _=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,650.0))),..Default::default()},|ctx|{
+                        let panel=bounded_device_panel(ctx,300.0,|ui|{
+                            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
+                                // Deliberate overflow models long labels and content layout rounding.
+                                ui.allocate_space(egui::vec2(ui.available_width()+12.0,48.0));
+                                ui.label("Very long device name Android Redmi pad pro archive-2026-11-15.tar.gz");
+                            });
+                        });
+                        assert!((panel.response.rect.width()-expected).abs()<=1.0,"panel grew: {:?}",panel.response.rect);
+                        assert!(ctx.available_rect().width()>=width-expected-2.0);
+                        egui::CentralPanel::default().show(ctx,|ui|{ui.label("Chat");});
+                    });
+                }
+            }
         }
     }
 }
