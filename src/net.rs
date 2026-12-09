@@ -72,6 +72,8 @@ fn receive_directory(default:&Path,meta:&Path,route:&Path,policy:&DownloadSettin
     // Preserve resumability of files begun before this feature was introduced.
     if meta.exists(){return Ok(default.to_owned());}
     let target=policy.directory(default,who);
+    // Do not pin a destination that cannot even be created.
+    fs::create_dir_all(&target)?;
     if target!=default{crate::storage::save(route,&target)?;}
     Ok(target)
 }
@@ -610,6 +612,56 @@ mod tests {
         worker.join().unwrap().unwrap();
         assert_eq!(fs::read(dir.join(format!("{key}_{}",spec.name))).unwrap(),data);
         assert_eq!(fs::read_dir(root.join("inbox")).unwrap().count(),1);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn custom_download_survives_interrupted_tcp_and_folder_change(){
+        use crate::transfer::{Spec,Outcome};
+        let root=std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let data:Vec<u8>=(0..2*1024*1024+53).map(|i|(i%251) as u8).collect();
+        let src=root.join("source.bin");fs::write(&src,&data).unwrap();
+        let who=Identity{id:Uuid::new_v4().to_string(),name:"Tablet".into()};
+        let peer=Peer{who:Identity{id:Uuid::new_v4().to_string(),name:"Windows".into()},addr:"127.0.0.1".parse().unwrap()};
+        let id=Uuid::new_v4().to_string();
+        let spec=Spec{id:id.clone(),name:"received.bin".into(),len:data.len() as u64,hash:crate::transfer::hash_file(&src).unwrap(),group:None,time:1};
+        let dir=root.join("received");
+        let first=DownloadSettings{folder:Some(root.join("first")),per_device:true};
+        let target=first.directory(&dir,&who);
+        let key=format!("{}_{}",who.id,id);
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();let (rx_dir,own)=(dir.clone(),peer.who.id.clone());
+        let worker=thread::spawn(move||{
+            let (socket,addr)=listener.accept().unwrap();
+            let (tx,_rx)=mpsc::sync_channel(64);
+            incoming_with_downloads(socket,addr.ip(),&tx,&rx_dir,&own,&AtomicBool::new(true),&first)
+        });
+        let mut socket=TcpStream::connect(addr).unwrap();socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        send_header(&mut socket,who.clone(),Body::ResumeFile(spec.clone())).unwrap();
+        let mut ready=[0u8;9];socket.read_exact(&mut ready).unwrap();assert_eq!(ready,[1,0,0,0,0,0,0,0,0]);
+        socket.write_all(&data[..1024*1024]).unwrap();drop(socket);
+        assert!(worker.join().unwrap().is_err());
+        let part=target.join(format!(".druzhok-{key}.part"));
+        assert_eq!(fs::metadata(&part).unwrap().len(),1024*1024);
+        let second=DownloadSettings{folder:Some(root.join("second")),per_device:false};
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();let (rx_dir,own)=(dir.clone(),peer.who.id.clone());
+        let worker=thread::spawn(move||{
+            let (socket,addr)=listener.accept().unwrap();
+            let (tx,_rx)=mpsc::sync_channel(64);
+            incoming_with_downloads(socket,addr.ip(),&tx,&rx_dir,&own,&AtomicBool::new(true),&second)
+        });
+        let (tx,_rx)=mpsc::sync_channel(64);
+        let outcome=send_resumable_via(&who,&peer,&id,&src,&spec.name,spec.len,None,1,0,&tx,true,||{
+            let socket=TcpStream::connect(addr)?;socket.set_write_timeout(Some(Duration::from_secs(5)))?;Ok(socket)
+        });
+        assert!(matches!(outcome,Outcome::Done),"{outcome:?}");
+        worker.join().unwrap().unwrap();
+        let dest=target.join(format!("{key}_{}",spec.name));
+        assert_eq!(fs::read(&dest).unwrap(),data);
+        assert!(!part.exists());assert!(!root.join("second").exists());
+        let inbox=fs::read_dir(root.join("inbox")).unwrap().next().unwrap().unwrap().path();
+        let item:crate::storage::InboxItem=crate::storage::load(&inbox).unwrap();
+        assert!(matches!(item.message.content,crate::storage::Content::File{path,..} if path==dest));
         fs::remove_dir_all(root).unwrap();
     }
     #[test] fn downloads_route_survives_policy_change_and_legacy_resume(){
