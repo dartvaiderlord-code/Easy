@@ -10,20 +10,20 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let p=ui.painter();
     let dark=ui.visuals().dark_mode;
     let bg=if name=="send" {send_fill(dark)} else if response.hovered() {if dark {Color32::from_rgb(101,108,99)} else {Color32::from_rgb(226,219,203)}} else if dark {Color32::from_rgb(83,89,82)} else {Color32::from_rgb(239,234,222)};
-    p.circle_filled(rect.center(),19.0,bg);
+    if name=="send"{p.rect_filled(rect.shrink(2.0),12.0,bg);}else if response.hovered()||response.is_pointer_button_down_on(){p.rect_filled(rect.shrink(3.0),10.0,bg);}
     let color=if name=="send" {outgoing_ink(dark)} else if dark {Color32::from_rgb(230,234,240)} else {v.fg_stroke.color};
     let c=rect.center();
     let at=|x:f32,y:f32| c+Vec2::new(x,y);
     let stroke=Stroke::new(1.8,color);
     match name {
         "mic" => {
-            p.rect_stroke(egui::Rect::from_center_size(at(0.0,-3.0),Vec2::new(8.0,14.0)),4.0,stroke,egui::StrokeKind::Inside);
+            p.rect_filled(egui::Rect::from_center_size(at(0.0,-4.0),Vec2::new(7.0,13.0)),4.0,color);
             p.line(vec![at(-8.0,-2.0),at(-8.0,2.0),at(-5.0,6.0),at(0.0,8.0),at(5.0,6.0),at(8.0,2.0),at(8.0,-2.0)],stroke);
             p.line_segment([at(0.0,8.0),at(0.0,12.0)],stroke);
             p.line_segment([at(-4.0,12.0),at(4.0,12.0)],stroke);
         },
         "send" => {
-            p.add(egui::Shape::convex_polygon(vec![at(-11.0,-8.0),at(12.0,0.0),at(-11.0,8.0),at(-6.0,0.0)],color,Stroke::NONE));
+            p.line(vec![at(-9.0,-8.0),at(10.0,0.0),at(-9.0,8.0),at(-5.0,0.0),at(-9.0,-8.0)],Stroke::new(2.0,color));p.line_segment([at(-5.0,0.0),at(10.0,0.0)],Stroke::new(1.7,color));
         },
         "settings" => {
             let mut teeth=Vec::with_capacity(32);
@@ -41,20 +41,21 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
 }
 
 pub fn mode_icon(ui:&mut egui::Ui,kind:&str,selected:bool)->egui::Response{
-    let (r,response)=ui.allocate_exact_size(Vec2::new(42.0,38.0),egui::Sense::click());
+    let (r,response)=ui.allocate_exact_size(Vec2::new(32.0,30.0),egui::Sense::click());
     let dark=ui.visuals().dark_mode;
     let bg=if selected{if dark{Color32::from_rgb(57,99,63)}else{Color32::from_rgb(205,231,179)}}else{ui.visuals().widgets.inactive.bg_fill};
-    let p=ui.painter();p.rect_filled(r,10.0,bg);
+    let p=ui.painter();p.rect_filled(r,8.0,bg);
     let color=if dark{Color32::from_rgb(235,240,233)}else{Color32::from_rgb(48,66,40)};
     let stroke=Stroke::new(1.8,color);let c=r.center();
     if kind=="grid"{for x in [-6.0,6.0]{for y in [-6.0,6.0]{p.rect_stroke(egui::Rect::from_center_size(c+Vec2::new(x,y),Vec2::splat(8.0)),2.0,stroke,egui::StrokeKind::Inside);}}}
+    else if kind=="attach"{p.line(vec![c+Vec2::new(-7.0,0.0),c+Vec2::new(7.0,0.0)],stroke);p.line_segment([c+Vec2::new(0.0,-7.0),c+Vec2::new(0.0,7.0)],stroke);}
     else{for y in [-7.0,0.0,7.0]{p.circle_filled(c+Vec2::new(-9.0,y),1.5,color);p.line_segment([c+Vec2::new(-4.0,y),c+Vec2::new(10.0,y)],stroke);}}
     response
 }
 pub fn pill(ui:&mut egui::Ui,label:&str,selected:bool)->egui::Response{
     let dark=ui.visuals().dark_mode;
     let fill=if selected{if dark{Color32::from_rgb(57,99,63)}else{Color32::from_rgb(205,231,179)}}else{ui.visuals().widgets.inactive.bg_fill};
-    ui.add(egui::Button::new(egui::RichText::new(label).size(15.0)).fill(fill).corner_radius(14).min_size(Vec2::new(56.0,36.0)))
+    ui.add(egui::Button::new(egui::RichText::new(label).size(14.0)).fill(fill).corner_radius(10).min_size(Vec2::new(44.0,26.0)))
 }
 pub fn file_tile(ui:&mut egui::Ui,size:Vec2,name:&str){
     let (r,_)=ui.allocate_exact_size(size,egui::Sense::hover());let p=ui.painter();let dark=ui.visuals().dark_mode;
@@ -68,6 +69,25 @@ pub fn file_tile(ui:&mut egui::Ui,size:Vec2,name:&str){
     p.text(at(0.0,5.0),egui::Align2::CENTER_CENTER,ext,egui::FontId::proportional(13.0*scale),color);
 }
 
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum Hold { None, Start, Consumed }
+#[derive(Clone)]
+struct Press { at:Pos2, time:f64, fired:bool }
+pub fn hold(ui:&egui::Ui,id:egui::Id,rect:egui::Rect)->Hold{
+    let (pressed,down,released,pos,time)=ui.input(|i|(i.pointer.button_pressed(egui::PointerButton::Primary),i.pointer.button_down(egui::PointerButton::Primary),i.pointer.button_released(egui::PointerButton::Primary),i.pointer.interact_pos(),i.time));
+    let mut state=ui.ctx().data(|d|d.get_temp::<Press>(id));
+    if pressed{state=pos.filter(|p|rect.contains(*p)).map(|at|Press{at,time,fired:false});}
+    let mut result=Hold::None;
+    if let Some(st)=&mut state{
+        if st.fired{result=Hold::Consumed;}
+        else if pos.map_or(true,|p|p.distance(st.at)>7.0){state=None;}
+        else if (down||released)&&time-st.time>=0.45{st.fired=true;result=Hold::Start;}
+        else if down{ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));}
+    }
+    if released||!down{state=None;}
+    ui.ctx().data_mut(|d|{if let Some(st)=state{d.insert_temp(id,st);}else{d.remove::<Press>(id);}});
+    result
+}
 enum Thumb { Loading, Ready(egui::TextureHandle), Animated{texture:egui::TextureHandle,frames:Vec<(image::RgbaImage,u64)>,start:std::time::Instant,index:usize}, Missing }
 fn color_image(img:&image::RgbaImage)->egui::ColorImage{egui::ColorImage::from_rgba_unmultiplied([img.width() as usize,img.height() as usize],img.as_raw())}
 pub struct InlineCache {
@@ -126,7 +146,11 @@ impl InlineCache {
     )->(bool,bool,Option<egui::Response>) {
         if !matches!(kind,Kind::Photo|Kind::Video) {return (false,false,None);}
         let size=self.dimensions(path,ui.available_width());
-        let (r,response)=ui.allocate_exact_size(size,egui::Sense::click());
+        self.show_sized(ui,path,kind,size,true,#[cfg(target_os="android")] app,#[cfg(target_os="android")] data)
+    }
+    pub fn show_sized(&mut self,ui:&mut egui::Ui,path:&Path,kind:Kind,size:Vec2,interactive:bool,
+        #[cfg(target_os="android")] app:Option<&crate::android_files::AndroidApp>,#[cfg(target_os="android")] data:&Path)->(bool,bool,Option<egui::Response>){
+        let (r,response)=ui.allocate_exact_size(size,if interactive{egui::Sense::click()}else{egui::Sense::hover()});
         if !ui.is_rect_visible(r) {return (false,false,None);}
         if !self.entries.contains_key(path) && self.active<2 {
             while self.entries.len()>=24 {
@@ -150,7 +174,9 @@ impl InlineCache {
                             } else {self.entries.insert(key,Thumb::Missing);}
                         } else {self.entries.insert(key,Thumb::Missing);}
                     }
-                    #[cfg(not(target_os="android"))]
+                    #[cfg(target_os="windows")]
+                    {let tx=self.tx.clone();let ctx=ui.ctx().clone();self.active+=1;std::thread::spawn(move||{let img=crate::windows_media::video_thumbnail(&key).map(media::Preview::Still);let _=tx.send((key,img));ctx.request_repaint();});}
+                    #[cfg(not(any(target_os="android",target_os="windows")))]
                     {self.entries.insert(key,Thumb::Missing);}
                 }
             }
@@ -200,7 +226,7 @@ pub fn device_with_kind(ui:&mut egui::Ui,k:u8,size:f32) -> egui::Response {
     let at=|x:f32,y:f32|center+Vec2::new(x*q,y*q);
     let shape=|w:f32,h:f32|egui::Rect::from_center_size(center,Vec2::new(w*q,h*q));
     match k {
-        0|2=>{p.rect_stroke(shape(if k==0 {14.0}else{21.0},26.0),3.0,stroke,egui::StrokeKind::Inside);p.circle_filled(at(0.0,9.0),q,stroke.color);},
+        0|2=>{let w=if k==0{16.5}else{23.0};p.rect_stroke(shape(w,29.0),3.8,stroke,egui::StrokeKind::Inside);p.line_segment([at(-2.5,10.0),at(2.5,10.0)],Stroke::new(1.5*q,stroke.color));if k==0{p.line_segment([at(-2.0,-10.5),at(2.0,-10.5)],Stroke::new(1.3*q,stroke.color));}},
         3=>{p.rect_stroke(shape(24.0,17.0),2.0,stroke,egui::StrokeKind::Inside);p.line(vec![at(-12.0,8.5),at(-15.0,12.0),at(15.0,12.0),at(12.0,8.5)],stroke);},
         _=>{p.rect_stroke(egui::Rect::from_center_size(at(0.0,-3.0),Vec2::new(27.0*q,18.0*q)),3.0,stroke,egui::StrokeKind::Inside);p.line_segment([at(0.0,6.0),at(0.0,12.0)],stroke);p.line_segment([at(-7.0,12.0),at(7.0,12.0)],stroke);}
     }

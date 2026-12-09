@@ -56,7 +56,8 @@ public final class EasyActivity extends Activity {
     private float touchX,touchY;private long touchStart;private boolean blankDown;
     private long pickRevision=0,downRevision=0;
     private JSONObject touchItem;
-    private boolean galleryTiles=true;
+    private boolean galleryTiles=true, pickMode=false;
+    private String lastTapKey="";private long lastTapAt=0;
     private String filePeer(){String p=state.optString("gallery_peer","");return "null".equals(p)?"":p;}
     private final ArrayList<String> stagedImages=new ArrayList<>();
     private final java.util.HashMap<String,android.graphics.Bitmap> stagedThumbs=new java.util.HashMap<>();
@@ -122,7 +123,7 @@ public final class EasyActivity extends Activity {
                 String selected=next.optString("selected","");if("null".equals(selected))selected="";
                 boolean dark=next.optBoolean("dark",true);
                 boolean changed=!composerKey.equals(selected)||dark!=composerDark||!state.optString("gallery_peer").equals(next.optString("gallery_peer"))||state.optInt("icon",-1)!=next.optInt("icon",-1);
-                if(!composerKey.equals(selected)||state.optBoolean("gallery")!=next.optBoolean("gallery"))clearPicks();
+                if(!composerKey.equals(selected)||state.optBoolean("gallery")!=next.optBoolean("gallery")||state.optBoolean("open_on_click")!=next.optBoolean("open_on_click")){clearPicks();if(rows!=null)rows.fingerprint="";}
                 if(!composerKey.equals(selected)){
                     rememberDraft();composer=null;discardStaged();editorGeneration++;composerKey=selected;search="";pickerPreparing=false;preparationName="";
                 }
@@ -248,7 +249,7 @@ public final class EasyActivity extends Activity {
             touchX=x;touchY=y;touchStart=event.getEventTime();blankDown=false;touchItem=null;downRevision=pickRevision;
             if(list!=null&&containsScreen(list,x,y)){
                 PickBox hit=hitPick(list,x,y);touchItem=hit==null?null:hit.item;
-                blankDown=hit==null&&(!picked.isEmpty()||textSelectionMode!=null);
+                blankDown=hit==null&&(pickMode||!picked.isEmpty()||textSelectionMode!=null);
             }
         }
         boolean tap=event.getActionMasked()==MotionEvent.ACTION_UP&&Math.hypot(x-touchX,y-touchY)<dp(10)&&event.getEventTime()-touchStart<400;
@@ -260,12 +261,23 @@ public final class EasyActivity extends Activity {
             PickBox hit=hitPick(list,x,y);
             if(hit!=null&&pickKey(hit.item).equals(pickKey(candidate))){
                 // Native View.performClick may be posted rather than called inline.
-                list.postDelayed(()->{if(!destroyed&&pickRevision==revision&&textSelectionMode==null&&("chat".equals(screen)||"gallery".equals(screen)))togglePick(candidate);},80);
+                list.postDelayed(()->{if(!destroyed&&pickRevision==revision&&textSelectionMode==null&&("chat".equals(screen)||"gallery".equals(screen)))rowTap(candidate);},80);
             }
         }
         if(event.getActionMasked()==MotionEvent.ACTION_CANCEL||event.getActionMasked()==MotionEvent.ACTION_UP){touchItem=null;blankDown=false;}
         return handled;
     }
+    private boolean singleOpen(){return state.optBoolean("open_on_click",false);}
+    private void rowTap(JSONObject row){
+        if(textSelectionMode!=null)return;
+        pickRevision++;
+        JSONObject content=row.optJSONObject("content");if(content==null)return;
+        boolean file=!"text".equals(content.optString("kind"));
+        if(singleOpen()&&!pickMode){if(file){lastTapKey="";messageAction("open_file",row);}return;}
+        if(!singleOpen()&&file){String key=pickKey(row);long now=android.os.SystemClock.uptimeMillis();if(key.equals(lastTapKey)&&now-lastTapAt<=android.view.ViewConfiguration.getDoubleTapTimeout()){lastTapKey="";clearPicks();messageAction("open_file",row);return;}lastTapKey=key;lastTapAt=now;}
+        togglePick(row);
+    }
+    private boolean rowHold(JSONObject row){lastTapKey="";pickMode=true;if(!picked.containsKey(pickKey(row)))togglePick(row);else{pickRevision++;updatePickHeader();}return true;}
     private void togglePick(JSONObject row){
         pickRevision++;
         if(textSelectionMode!=null){textSelectionMode.finish();textSelectionMode=null;}
@@ -276,16 +288,17 @@ public final class EasyActivity extends Activity {
     private void clearPicks(){
         pickRevision++;
         if(textSelectionMode!=null){ActionMode mode=textSelectionMode;textSelectionMode=null;mode.finish();}
-        picked.clear();updatePickHeader();
+        picked.clear();pickMode=false;lastTapKey="";updatePickHeader();
     }
     private void updatePickHeader(){
         if(list!=null)paintPicks(list);
         if(pickHeader==null||header==null)return;
-        boolean active=!picked.isEmpty();
+        boolean active=pickMode||!picked.isEmpty();
         header.setVisibility(active?View.GONE:View.VISIBLE);pickHeader.setVisibility(active?View.VISIBLE:View.GONE);
         pickHeader.removeAllViews();if(!active)return;
         addIcon(pickHeader,"close","Снять выделение",()->clearPicks());
         TextView count=heading(String.valueOf(picked.size()));count.setContentDescription("Выбрано "+picked.size());pickHeader.addView(count,new LinearLayout.LayoutParams(0,-2,1));
+        if(picked.isEmpty())return;
         if(picked.size()==1){
             JSONObject one=picked.values().iterator().next();JSONObject content=one.optJSONObject("content");
             if(content!=null&&!"text".equals(content.optString("kind"))){
@@ -379,6 +392,7 @@ public final class EasyActivity extends Activity {
         notifications.setOnCheckedChangeListener((v,on)->{getSharedPreferences("native-ui",MODE_PRIVATE).edit().putBoolean("notifications",on).apply();if(on)requestNotificationPermission();else{android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(nm!=null){JSONArray devices=state.optJSONArray("devices");if(devices!=null)for(int i=0;i<devices.length();i++){JSONObject d=devices.optJSONObject(i);if(d!=null)EasyService.clearPeer(this,d.optString("id"));}}}});
         Switch background=settingsSwitch();background.setText("Работа в фоне");background.setTextColor(fg());background.setChecked(state.optBoolean("background"));settingsAdd(content,background,-2);background.setOnCheckedChangeListener((v,on)->action("settings","background",on));
         Switch accept=settingsSwitch();accept.setText("Автоматически принимать файлы");accept.setTextColor(fg());accept.setChecked(state.optBoolean("auto_accept"));settingsAdd(content,accept,-2);accept.setOnCheckedChangeListener((v,on)->action("settings","auto_accept",on));
+        Switch open=settingsSwitch();open.setText("Открывать файлы нажатием");open.setChecked(singleOpen());settingsAdd(content,open,-2);open.setOnCheckedChangeListener((v,on)->{clearPicks();action("settings","open_on_click",on);});
         settingsHeading(content,"Скорость");Switch unlimited=settingsSwitch();unlimited.setText("Без ограничений");unlimited.setTextColor(fg());unlimited.setChecked(state.optBoolean("unlimited"));settingsAdd(content,unlimited,-2);
         EditText limit=new EditText(this);limit.setTextColor(fg());limit.setTextSize(18);limit.setPadding(dp(14),dp(8),dp(14),dp(8));limit.setBackground(rounded(surface(),12));limit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);limit.setText(String.valueOf(state.optInt("limit",100)));limit.setEnabled(!unlimited.isChecked());settingsAdd(content,limit,dp(54));
         unlimited.setOnCheckedChangeListener((v,on)->{limit.setEnabled(!on);action("settings","unlimited",on);});
@@ -459,7 +473,7 @@ public final class EasyActivity extends Activity {
         @Override public long getItemId(int i){return rowKey(items.get(i)).hashCode();}
         @Override public boolean hasStableIds(){return false;}
         @Override public View getView(int i,View old,android.view.ViewGroup parent){
-            JSONObject data=items.get(i);String tag=screen+":"+data.toString();
+            JSONObject data=items.get(i);String tag=screen+":"+singleOpen()+":"+data.toString();
             if(old!=null&&tag.equals(old.getTag())){paintPicks(old);return old;}
             View v=data.has("empty")?emptyRow(data.optString("empty")):data.optBoolean("older")?olderRow():data.optBoolean("more_files")?moreFilesRow():data.has("tiles")?tileRow(data):"home".equals(screen)?deviceRow(data):"gallery".equals(screen)?fileCard(data,false):messageRow(data,false);
             v.setTag(tag);return v;
@@ -499,7 +513,7 @@ public final class EasyActivity extends Activity {
         int size=tile?dp(100):dp(58);
         if("photo".equals(kind)||"video".equals(kind)){
             ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setBackground(rounded(bg(),8));image.setClipToOutline(true);card.addView(image,new LinearLayout.LayoutParams(tile?-1:size,size));
-            loadFileThumb(image,content.optString("path"),"video".equals(kind));image.setContentDescription(name);image.setOnClickListener(v->togglePick(data));image.setOnLongClickListener(v->{togglePick(data);return true;});
+            loadFileThumb(image,content.optString("path"),"video".equals(kind));image.setContentDescription(name);image.setOnClickListener(v->rowTap(data));image.setOnLongClickListener(v->rowHold(data));
         }else{
             TextView mark=label("audio".equals(kind)?"♫":extension(name),tile?21:15,accent());mark.setGravity(Gravity.CENTER);mark.setBackground(rounded(bg(),10));card.addView(mark,new LinearLayout.LayoutParams(tile?-1:size,size));
         }
@@ -509,7 +523,7 @@ public final class EasyActivity extends Activity {
         if(filePeer().isEmpty()){JSONArray devices=state.optJSONArray("devices");if(devices!=null)for(int z=0;z<devices.length();z++){JSONObject device=devices.optJSONObject(z);if(device!=null&&device.optString("id").equals(data.optString("peer"))){TextView owner=label(device.optString("name"),11,muted());owner.setSingleLine(true);owner.setEllipsize(android.text.TextUtils.TruncateAt.END);detail.addView(owner);break;}}}
         if(data.optBoolean("pending"))detail.addView(label(data.isNull("error")?"Ожидает отправки":"Ошибка передачи",11,accent()));
         if(data.has("progress")&&!data.isNull("progress")){ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setProgress(data.optInt("progress"));detail.addView(progress,new LinearLayout.LayoutParams(-1,dp(4)));}
-        card.setOnClickListener(v->togglePick(data));card.setOnLongClickListener(v->{togglePick(data);return true;});return outer;
+        card.setOnClickListener(v->rowTap(data));card.setOnLongClickListener(v->rowHold(data));return outer;
     }
     private String extension(String name){int dot=name.lastIndexOf('.');return dot>=0&&name.length()-dot<=8?name.substring(dot+1).toUpperCase(java.util.Locale.ROOT):"ФАЙЛ";}
     private void loadFileThumb(ImageView view,String path,boolean video){
@@ -527,14 +541,14 @@ public final class EasyActivity extends Activity {
         boolean mine=data.optBoolean("mine"),photo="photo".equals(content.optString("kind")),video="video".equals(content.optString("kind")),text="text".equals(content.optString("kind"));
         LinearLayout outer=column();outer.setGravity(gallery?Gravity.LEFT:mine?Gravity.RIGHT:Gravity.LEFT);outer.setPadding(0,dp(3),0,dp(3));
         int max=Math.max(dp(120),Math.min(dp(420),getResources().getDisplayMetrics().widthPixels*78/100));
-        LinearLayout bubble=new PickBox(data,photo||video?Color.TRANSPARENT:mine?outgoing():surface(),15);bubble.setOrientation(LinearLayout.VERTICAL);bubble.setPadding(dp(9),dp(7),dp(9),dp(5));bubble.setOnClickListener(v->togglePick(data));
+        LinearLayout bubble=new PickBox(data,photo||video?Color.TRANSPARENT:mine?outgoing():surface(),15);bubble.setOrientation(LinearLayout.VERTICAL);bubble.setPadding(dp(9),dp(7),dp(9),dp(5));bubble.setOnClickListener(v->rowTap(data));bubble.setOnLongClickListener(v->rowHold(data));
         int ink=mine?outgoingInk():fg();
         TextView measure=label(text?content.optString("text"):content.optString("name"),text?17:16,ink);
         int desired=(int)Math.ceil(android.text.Layout.getDesiredWidth(measure.getText(),measure.getPaint()))+dp(text?18:42);
         int bubbleWidth=photo||video?max:Math.min(max,Math.max(dp(112),desired));
         outer.addView(bubble,new LinearLayout.LayoutParams(bubbleWidth,-2));
         if(text){
-            TextView message=label(content.optString("text"),17,ink);message.setMaxWidth(bubbleWidth-dp(18));message.setTextIsSelectable(true);message.setLongClickable(true);message.setIncludeFontPadding(true);message.setMaxLines(Integer.MAX_VALUE);message.setHorizontallyScrolling(false);message.setHighlightColor(composerDark?0xff679964:0xffb2d49a);message.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);message.setOnClickListener(v->{if(textSelectionMode==null)togglePick(data);});message.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
+            TextView message=label(content.optString("text"),17,ink);message.setMaxWidth(bubbleWidth-dp(18));message.setTextIsSelectable(!singleOpen());message.setLongClickable(true);if(singleOpen())message.setOnLongClickListener(v->rowHold(data));message.setIncludeFontPadding(true);message.setMaxLines(Integer.MAX_VALUE);message.setHorizontallyScrolling(false);message.setHighlightColor(composerDark?0xff679964:0xffb2d49a);message.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);message.setOnClickListener(v->{if(textSelectionMode==null)rowTap(data);});message.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
                 @Override public boolean onCreateActionMode(ActionMode mode,Menu menu){picked.clear();updatePickHeader();textSelectionMode=mode;menu.add(0,999,50,"Выбрать сообщение");return true;}
                 @Override public boolean onPrepareActionMode(ActionMode mode,Menu menu){return false;}
                 @Override public boolean onActionItemClicked(ActionMode mode,MenuItem item){if(item.getItemId()!=999)return false;mode.finish();togglePick(data);return true;}
@@ -543,9 +557,9 @@ public final class EasyActivity extends Activity {
         }else if(photo||video){
             ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setAdjustViewBounds(true);image.setMaxWidth(max);image.setMaxHeight(dp(270));image.setMinimumHeight(dp(72));bubble.addView(image,new LinearLayout.LayoutParams(max-dp(18),dp(180)));
             loadMedia(image,content.optString("path"),video,max-dp(18));
-            image.setContentDescription(content.optString("name"));image.setOnClickListener(v->togglePick(data));image.setOnLongClickListener(v->{togglePick(data);return true;});
+            image.setContentDescription(content.optString("name"));image.setOnClickListener(v->rowTap(data));image.setOnLongClickListener(v->rowHold(data));
         }else{
-            TextView file=label(("audio".equals(content.optString("kind"))?"♫  ":"▤  ")+content.optString("name"),16,ink);file.setMaxWidth(bubbleWidth-dp(18));file.setMaxLines(Integer.MAX_VALUE);file.setHorizontallyScrolling(false);file.setOnClickListener(v->togglePick(data));file.setOnLongClickListener(v->{togglePick(data);return true;});bubble.addView(file,new LinearLayout.LayoutParams(-1,-2));
+            TextView file=label(("audio".equals(content.optString("kind"))?"♫  ":"▤  ")+content.optString("name"),16,ink);file.setMaxWidth(bubbleWidth-dp(18));file.setMaxLines(Integer.MAX_VALUE);file.setHorizontallyScrolling(false);file.setOnClickListener(v->rowTap(data));file.setOnLongClickListener(v->rowHold(data));bubble.addView(file,new LinearLayout.LayoutParams(-1,-2));
             bubble.addView(label(fileSize(content.optLong("len")),12,ink));
         }
         if(data.has("progress")&&!data.isNull("progress")){ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setProgress(data.optInt("progress"));progress.setProgressTintList(ColorStateList.valueOf(accent()));bubble.addView(progress,new LinearLayout.LayoutParams(-1,dp(4)));}

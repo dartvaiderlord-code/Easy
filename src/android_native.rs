@@ -29,13 +29,13 @@ fn snapshot(e:&Easy,limit:usize,file_limit:usize,active:bool)->Value{
         files.sort_by_key(|(time,_)|std::cmp::Reverse(*time));files_older=files.len()>file_limit;files.truncate(file_limit);
     }
     let offer=e.offers.front().map(|o|json!({"peer":o.peer.who.name,"name":o.name,"len":o.len}));
-    json!({"selected":e.selected,"name":name,"icon":e.selected.as_ref().map(|id|e.peer_icon(id,&name)).unwrap_or(1),"online":connected,"devices":devices,"messages":messages,"older":older,"gallery":e.gallery,"gallery_peer":e.gallery_peer,"files":files.into_iter().map(|(_,r)|r).collect::<Vec<_>>(),"files_older":files_older,"dark":e.dark,"device_name":e.name_edit,"background":e.background,"auto_accept":e.auto_accept,"unlimited":e.unlimited,"limit":e.limit,"status":e.status,"speed":e.speed_result,"offer":offer,"busy":e.pending_file.is_some(),"version":env!("CARGO_PKG_VERSION"),"active":active})
+    json!({"selected":e.selected,"name":name,"icon":e.selected.as_ref().map(|id|e.peer_icon(id,&name)).unwrap_or(1),"online":connected,"devices":devices,"messages":messages,"older":older,"gallery":e.gallery,"gallery_peer":e.gallery_peer,"files":files.into_iter().map(|(_,r)|r).collect::<Vec<_>>(),"files_older":files_older,"dark":e.dark,"device_name":e.name_edit,"background":e.background,"auto_accept":e.auto_accept,"open_on_click":e.open_on_click,"unlimited":e.unlimited,"limit":e.limit,"status":e.status,"speed":e.speed_result,"offer":offer,"busy":e.pending_file.is_some(),"version":env!("CARGO_PKG_VERSION"),"active":active})
 }
 fn state_fingerprint(e:&Easy,limit:usize,file_limit:usize)->u64{
     use std::hash::{Hash,Hasher};
     let mut h=std::collections::hash_map::DefaultHasher::new();
     e.selected.hash(&mut h);e.gallery.hash(&mut h);e.gallery_peer.hash(&mut h);e.dark.hash(&mut h);e.name_edit.hash(&mut h);
-    e.background.hash(&mut h);e.auto_accept.hash(&mut h);e.unlimited.hash(&mut h);e.limit.hash(&mut h);file_limit.hash(&mut h);
+    e.background.hash(&mut h);e.auto_accept.hash(&mut h);e.open_on_click.hash(&mut h);e.unlimited.hash(&mut h);e.limit.hash(&mut h);file_limit.hash(&mut h);
     e.status.hash(&mut h);e.speed_result.hash(&mut h);e.pending_file.is_some().hash(&mut h);limit.hash(&mut h);
     if let Some(o)=e.offers.front(){o.peer.who.name.hash(&mut h);o.name.hash(&mut h);o.len.hash(&mut h);}
     let mut keys:Vec<_>=e.chats.keys().collect();keys.sort();
@@ -111,6 +111,7 @@ fn act(e:&mut Easy,a:Value,limit:&mut usize,file_limit:&mut usize){
         },
         "theme"=>{e.dark=a["value"].as_bool().unwrap_or(e.dark);e.save_settings();},
         "settings"=>{
+            if let Some(v)=a["open_on_click"].as_bool(){e.open_on_click=v;}
             if let Some(v)=a["auto_accept"].as_bool(){e.auto_accept=v;if let Some(net)=&e.net{net.set_auto_accept(v);}}
             if let Some(v)=a["background"].as_bool(){if v!=e.background{e.background=v;if let Some(app)=&e.android_app{if let Err(err)=android_files::background(app,v){e.status=err;e.background=false;}}}}
             if let Some(v)=a["unlimited"].as_bool(){e.unlimited=v;}
