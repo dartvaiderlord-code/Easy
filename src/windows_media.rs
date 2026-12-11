@@ -51,7 +51,7 @@ fn wave_error(code:u32)->String{
     let message=String::from_utf16_lossy(&text[..end]);
     if message.is_empty(){format!("ошибка Windows {code}")}else{message}
 }
-fn write_wav(path:&Path,pcm:&[u8])->Result<(),String>{
+fn write_wav(path:&Path,pcm:&[u8],sample_rate:u32,channels:u16)->Result<(),String>{
     if pcm.is_empty(){return Err("Микрофон не записал звук. Проверьте устройство ввода и разрешения Windows.".into());}
     let len=u32::try_from(pcm.len()).map_err(|_|"Запись слишком большая".to_owned())?;
     let riff=len.checked_add(36).ok_or_else(||"Запись слишком большая".to_owned())?;
@@ -61,10 +61,10 @@ fn write_wav(path:&Path,pcm:&[u8])->Result<(),String>{
         .and_then(|_|file.write_all(b"WAVEfmt "))
         .and_then(|_|file.write_all(&16u32.to_le_bytes()))
         .and_then(|_|file.write_all(&1u16.to_le_bytes()))
-        .and_then(|_|file.write_all(&CHANNELS.to_le_bytes()))
-        .and_then(|_|file.write_all(&SAMPLE_RATE.to_le_bytes()))
-        .and_then(|_|file.write_all(&(SAMPLE_RATE*CHANNELS as u32*(BITS_PER_SAMPLE as u32/8)).to_le_bytes()))
-        .and_then(|_|file.write_all(&(CHANNELS*(BITS_PER_SAMPLE/8)).to_le_bytes()))
+        .and_then(|_|file.write_all(&channels.to_le_bytes()))
+        .and_then(|_|file.write_all(&sample_rate.to_le_bytes()))
+        .and_then(|_|file.write_all(&(sample_rate*channels as u32*(BITS_PER_SAMPLE as u32/8)).to_le_bytes()))
+        .and_then(|_|file.write_all(&(channels*(BITS_PER_SAMPLE/8)).to_le_bytes()))
         .and_then(|_|file.write_all(&BITS_PER_SAMPLE.to_le_bytes()))
         .and_then(|_|file.write_all(b"data"))
         .and_then(|_|file.write_all(&len.to_le_bytes()))
@@ -80,6 +80,8 @@ pub struct Recorder {
     handle:Option<*mut std::ffi::c_void>,
     header:Box<WaveHeader>,
     buffer:Vec<u8>,
+    sample_rate:u32,
+    channels:u16,
     prepared:bool,
 }
 impl Recorder {
@@ -89,23 +91,30 @@ impl Recorder {
         }
         std::fs::create_dir_all(dir).map_err(|e|format!("Папка голосовых сообщений: {e}"))?;
         let path=dir.join(format!("voice-{}.wav",uuid::Uuid::new_v4()));
-        let format=WaveFormatEx{
-            format_tag:1,channels:CHANNELS,samples_per_sec:SAMPLE_RATE,
-            avg_bytes_per_sec:SAMPLE_RATE*CHANNELS as u32*(BITS_PER_SAMPLE as u32/8),
-            block_align:CHANNELS*(BITS_PER_SAMPLE/8),bits_per_sample:BITS_PER_SAMPLE,extra_size:0,
-        };
-        let mut handle=std::ptr::null_mut();
-        let opened=unsafe{waveInOpen(&mut handle,WAVE_MAPPER,&format,0,0,0)};
-        if opened!=0{
-            return Err(format!("Не удалось открыть микрофон: {}. Проверьте разрешение для классических приложений в Параметры Windows → Конфиденциальность и безопасность → Микрофон.",wave_error(opened)));
+        // Prefer a compact voice format, then fall back to common device-native rates.
+        let mut selected=None;
+        let mut last_error=0;
+        for (rate,channels) in [(16_000,1u16),(48_000,1),(44_100,1),(48_000,2),(44_100,2)]{
+            let format=WaveFormatEx{
+                format_tag:1,channels,samples_per_sec:rate,
+                avg_bytes_per_sec:rate*channels as u32*(BITS_PER_SAMPLE as u32/8),
+                block_align:channels*(BITS_PER_SAMPLE/8),bits_per_sample:BITS_PER_SAMPLE,extra_size:0,
+            };
+            let mut candidate=std::ptr::null_mut();
+            let result=unsafe{waveInOpen(&mut candidate,WAVE_MAPPER,&format,0,0,0)};
+            if result==0{selected=Some((candidate,rate,channels));break;}
+            last_error=result;
         }
-        let byte_count=(SAMPLE_RATE as usize)*(CHANNELS as usize)*(BITS_PER_SAMPLE as usize/8)*(MAX_RECORD_SECONDS as usize);
+        let Some((handle,sample_rate,channels))=selected else{
+            return Err(format!("Не удалось открыть микрофон: {}. Проверьте разрешение для классических приложений в Параметры Windows → Конфиденциальность и безопасность → Микрофон.",wave_error(last_error)));
+        };
+        let byte_count=(sample_rate as usize)*(channels as usize)*(BITS_PER_SAMPLE as usize/8)*(MAX_RECORD_SECONDS as usize);
         let mut buffer=vec![0u8;byte_count];
         let header=Box::new(WaveHeader{
             data:buffer.as_mut_ptr().cast(),buffer_length:byte_count as u32,bytes_recorded:0,
             user:0,flags:0,loops:0,next:std::ptr::null_mut(),reserved:0,
         });
-        let mut recorder=Self{started:Instant::now(),peer,path,handle:Some(handle),header,buffer,prepared:false};
+        let mut recorder=Self{started:Instant::now(),peer,path,handle:Some(handle),header,buffer,sample_rate,channels,prepared:false};
         let size=std::mem::size_of::<WaveHeader>() as u32;
         let prepared=unsafe{waveInPrepareHeader(handle,&mut *recorder.header,size)};
         if prepared!=0{return Err(format!("Не удалось подготовить запись: {}",wave_error(prepared)));}
@@ -131,7 +140,7 @@ impl Recorder {
         let closed=unsafe{waveInClose(handle)};
         if closed!=0{return Err(format!("Не удалось закрыть микрофон: {}",wave_error(closed)));}
         self.handle=None;
-        write_wav(&self.path,&self.buffer[..bytes])?;
+        write_wav(&self.path,&self.buffer[..bytes],self.sample_rate,self.channels)?;
         Ok((self.peer.clone(),self.path.clone()))
     }
 }
