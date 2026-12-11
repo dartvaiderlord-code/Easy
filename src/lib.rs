@@ -866,7 +866,7 @@ impl Easy {
         {
             if self.recorder.is_some() { return; }
             match windows_media::Recorder::start(&self.data.join("voice"), peer) {
-                Ok(r) => self.recorder = Some(r),
+                Ok(r) => { self.recorder = Some(r); self.status.clear(); },
                 Err(e) => self.status = e,
             }
         }
@@ -1451,7 +1451,8 @@ impl Easy {
             let width=(ui.available_width()-if cfg!(target_os="windows"){100.0}else{52.0}).max(35.0);
             let input=ui.add_sized([width,42.0],egui::TextEdit::singleline(&mut self.draft).hint_text("Сообщение").margin(egui::vec2(12.0,10.0)));
             #[cfg(target_os="windows")]
-            if chat_ui::icon(ui,"mic",connected).on_hover_text("Голосовое сообщение").clicked(){self.voice(id.clone());}
+            let mic=chat_ui::icon(ui,"mic",self.net.is_some()).on_hover_text(if connected{"Голосовое сообщение"}else{"Голосовое сообщение · отправится при подключении"});
+            if mic.clicked(){self.voice(id.clone());}
             let enter=input.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
             if (chat_ui::icon(ui,"send",true).clicked()||enter)&&!self.draft.trim().is_empty(){
                 let text=std::mem::take(&mut self.draft);self.queue_text(&id,text);
