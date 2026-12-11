@@ -3,9 +3,9 @@ use std::{fs, io::{self, Write}, path::{Path, PathBuf}, time::{SystemTime, UNIX_
 use crate::net::Peer;
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct Settings { pub dark: bool, pub unlimited: bool, pub limit: u32, pub avatar: u8, pub auto_accept: bool, pub tray: bool, pub autostart: bool, pub background: bool, pub notifications:bool, pub open_on_click:bool, pub downloads:crate::net::DownloadSettings }
+pub struct Settings { pub dark: bool, pub unlimited: bool, pub limit: u32, pub auto_accept: bool, pub tray: bool, pub autostart: bool, pub background: bool, pub notifications:bool, pub open_on_click:bool, pub downloads:crate::net::DownloadSettings }
 impl Default for Settings {
-    fn default() -> Self { Self { dark: true, unlimited: true, limit: 100, avatar: 0, auto_accept: true, tray: true, autostart: true, background: true, notifications:true, open_on_click:false, downloads:Default::default() } }
+    fn default() -> Self { Self { dark: true, unlimited: true, limit: 100, auto_accept: true, tray: true, autostart: true, background: true, notifications:true, open_on_click:false, downloads:Default::default() } }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Content { Text(String), File { name: String, path: PathBuf, len: u64 } }
@@ -84,7 +84,7 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        let s = Settings { dark: false, unlimited: false, limit: 333, avatar: 2, downloads:crate::net::DownloadSettings{folder:Some(dir.join("custom")),per_device:true}, ..Settings::default() };
+        let s = Settings { dark: false, unlimited: false, limit: 333, downloads:crate::net::DownloadSettings{folder:Some(dir.join("custom")),per_device:true}, ..Settings::default() };
         save(&path, &s).unwrap();
         assert!(load::<Settings>(&path).unwrap() == s);
         save(&path, &Settings::default()).unwrap();

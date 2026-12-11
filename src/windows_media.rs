@@ -16,23 +16,140 @@ fn command(s: &str) -> Result<String, String> {
     }
     Ok(String::from_utf16_lossy(&out[..out.iter().position(|v| *v == 0).unwrap_or(out.len())]))
 }
-pub struct Recorder { pub started: Instant, pub peer: String, path: PathBuf }
+#[repr(C)]
+struct WaveFormatEx {
+    format_tag:u16, channels:u16, samples_per_sec:u32, avg_bytes_per_sec:u32,
+    block_align:u16, bits_per_sample:u16, extra_size:u16,
+}
+#[repr(C)]
+struct WaveHeader {
+    data:*mut i8, buffer_length:u32, bytes_recorded:u32, user:usize,
+    flags:u32, loops:u32, next:*mut WaveHeader, reserved:usize,
+}
+#[link(name="winmm")]
+extern "system" {
+    fn waveInGetNumDevs()->u32;
+    fn waveInOpen(handle:*mut *mut std::ffi::c_void,device:u32,format:*const WaveFormatEx,callback:usize,instance:usize,flags:u32)->u32;
+    fn waveInPrepareHeader(handle:*mut std::ffi::c_void,header:*mut WaveHeader,size:u32)->u32;
+    fn waveInAddBuffer(handle:*mut std::ffi::c_void,header:*mut WaveHeader,size:u32)->u32;
+    fn waveInStart(handle:*mut std::ffi::c_void)->u32;
+    fn waveInStop(handle:*mut std::ffi::c_void)->u32;
+    fn waveInReset(handle:*mut std::ffi::c_void)->u32;
+    fn waveInUnprepareHeader(handle:*mut std::ffi::c_void,header:*mut WaveHeader,size:u32)->u32;
+    fn waveInClose(handle:*mut std::ffi::c_void)->u32;
+    fn waveInGetErrorTextW(error:u32,text:*mut u16,size:u32)->u32;
+}
+const WAVE_MAPPER:u32=u32::MAX;
+const SAMPLE_RATE:u32=16_000;
+const CHANNELS:u16=1;
+const BITS_PER_SAMPLE:u16=16;
+const MAX_RECORD_SECONDS:u32=301;
+fn wave_error(code:u32)->String{
+    let mut text=[0u16;512];
+    unsafe{waveInGetErrorTextW(code,text.as_mut_ptr(),text.len() as u32);}
+    let end=text.iter().position(|c|*c==0).unwrap_or(text.len());
+    let message=String::from_utf16_lossy(&text[..end]);
+    if message.is_empty(){format!("ошибка Windows {code}")}else{message}
+}
+fn write_wav(path:&Path,pcm:&[u8])->Result<(),String>{
+    if pcm.is_empty(){return Err("Микрофон не записал звук. Проверьте устройство ввода и разрешения Windows.".into());}
+    let len=u32::try_from(pcm.len()).map_err(|_|"Запись слишком большая".to_owned())?;
+    let riff=len.checked_add(36).ok_or_else(||"Запись слишком большая".to_owned())?;
+    let mut file=std::fs::File::create(path).map_err(|e|format!("Не удалось сохранить запись: {e}"))?;
+    use std::io::Write;
+    file.write_all(b"RIFF").and_then(|_|file.write_all(&riff.to_le_bytes()))
+        .and_then(|_|file.write_all(b"WAVEfmt "))
+        .and_then(|_|file.write_all(&16u32.to_le_bytes()))
+        .and_then(|_|file.write_all(&1u16.to_le_bytes()))
+        .and_then(|_|file.write_all(&CHANNELS.to_le_bytes()))
+        .and_then(|_|file.write_all(&SAMPLE_RATE.to_le_bytes()))
+        .and_then(|_|file.write_all(&(SAMPLE_RATE*CHANNELS as u32*(BITS_PER_SAMPLE as u32/8)).to_le_bytes()))
+        .and_then(|_|file.write_all(&(CHANNELS*(BITS_PER_SAMPLE/8)).to_le_bytes()))
+        .and_then(|_|file.write_all(&BITS_PER_SAMPLE.to_le_bytes()))
+        .and_then(|_|file.write_all(b"data"))
+        .and_then(|_|file.write_all(&len.to_le_bytes()))
+        .and_then(|_|file.write_all(pcm))
+        .and_then(|_|file.flush())
+        .and_then(|_|file.sync_all())
+        .map_err(|e|format!("Не удалось сохранить голосовое сообщение: {e}"))
+}
+pub struct Recorder {
+    pub started:Instant,
+    pub peer:String,
+    path:PathBuf,
+    handle:Option<*mut std::ffi::c_void>,
+    header:Box<WaveHeader>,
+    buffer:Vec<u8>,
+    prepared:bool,
+}
 impl Recorder {
-    pub fn start(dir: &Path, peer: String) -> Result<Self, String> {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let path = dir.join(format!("voice-{}.wav", uuid::Uuid::new_v4()));
-        command("open new type waveaudio alias easyrec")?;
-        if let Err(e) = command("record easyrec") { let _ = command("close easyrec"); return Err(e); }
-        Ok(Self { started: Instant::now(), peer, path })
+    pub fn start(dir:&Path,peer:String)->Result<Self,String>{
+        if unsafe{waveInGetNumDevs()}==0{
+            return Err("Windows не обнаружил микрофон. Подключите устройство ввода и проверьте его в настройках звука.".into());
+        }
+        std::fs::create_dir_all(dir).map_err(|e|format!("Папка голосовых сообщений: {e}"))?;
+        let path=dir.join(format!("voice-{}.wav",uuid::Uuid::new_v4()));
+        let format=WaveFormatEx{
+            format_tag:1,channels:CHANNELS,samples_per_sec:SAMPLE_RATE,
+            avg_bytes_per_sec:SAMPLE_RATE*CHANNELS as u32*(BITS_PER_SAMPLE as u32/8),
+            block_align:CHANNELS*(BITS_PER_SAMPLE/8),bits_per_sample:BITS_PER_SAMPLE,extra_size:0,
+        };
+        let mut handle=std::ptr::null_mut();
+        let opened=unsafe{waveInOpen(&mut handle,WAVE_MAPPER,&format,0,0,0)};
+        if opened!=0{
+            return Err(format!("Не удалось открыть микрофон: {}. Проверьте разрешение для классических приложений в Параметры Windows → Конфиденциальность и безопасность → Микрофон.",wave_error(opened)));
+        }
+        let byte_count=(SAMPLE_RATE as usize)*(CHANNELS as usize)*(BITS_PER_SAMPLE as usize/8)*(MAX_RECORD_SECONDS as usize);
+        let mut buffer=vec![0u8;byte_count];
+        let header=Box::new(WaveHeader{
+            data:buffer.as_mut_ptr().cast(),buffer_length:byte_count as u32,bytes_recorded:0,
+            user:0,flags:0,loops:0,next:std::ptr::null_mut(),reserved:0,
+        });
+        let mut recorder=Self{started:Instant::now(),peer,path,handle:Some(handle),header,buffer,prepared:false};
+        let size=std::mem::size_of::<WaveHeader>() as u32;
+        let prepared=unsafe{waveInPrepareHeader(handle,&mut *recorder.header,size)};
+        if prepared!=0{return Err(format!("Не удалось подготовить запись: {}",wave_error(prepared)));}
+        recorder.prepared=true;
+        let queued=unsafe{waveInAddBuffer(handle,&mut *recorder.header,size)};
+        if queued!=0{return Err(format!("Не удалось запустить буфер микрофона: {}",wave_error(queued)));}
+        let started=unsafe{waveInStart(handle)};
+        if started!=0{return Err(format!("Не удалось начать запись: {}",wave_error(started)));}
+        Ok(recorder)
     }
-    pub fn finish(self) -> Result<(String, PathBuf), String> {
-        command("stop easyrec")?;
-        command(&format!("save easyrec \"{}\"", self.path.display()))?;
-        command("close easyrec")?;
-        Ok((self.peer.clone(), self.path.clone()))
+    pub fn finish(mut self)->Result<(String,PathBuf),String>{
+        let handle=self.handle.ok_or_else(||"Запись уже остановлена".to_owned())?;
+        let stopped=unsafe{waveInStop(handle)};
+        if stopped!=0{return Err(format!("Не удалось остановить микрофон: {}",wave_error(stopped)));}
+        let reset=unsafe{waveInReset(handle)};
+        if reset!=0{return Err(format!("Не удалось завершить запись: {}",wave_error(reset)));}
+        let bytes=(self.header.bytes_recorded as usize).min(self.buffer.len());
+        if self.prepared{
+            let unprepared=unsafe{waveInUnprepareHeader(handle,&mut *self.header,std::mem::size_of::<WaveHeader>() as u32)};
+            if unprepared!=0{return Err(format!("Не удалось закрыть буфер микрофона: {}",wave_error(unprepared)));}
+            self.prepared=false;
+        }
+        let closed=unsafe{waveInClose(handle)};
+        if closed!=0{return Err(format!("Не удалось закрыть микрофон: {}",wave_error(closed)));}
+        self.handle=None;
+        write_wav(&self.path,&self.buffer[..bytes])?;
+        Ok((self.peer.clone(),self.path.clone()))
     }
 }
-impl Drop for Recorder { fn drop(&mut self) { let _ = command("close easyrec"); } }
+impl Drop for Recorder{
+    fn drop(&mut self){
+        if let Some(handle)=self.handle.take(){
+            unsafe{
+                let _=waveInStop(handle);
+                let _=waveInReset(handle);
+                if self.prepared{
+                    let _=waveInUnprepareHeader(handle,&mut *self.header,std::mem::size_of::<WaveHeader>() as u32);
+                    self.prepared=false;
+                }
+                let _=waveInClose(handle);
+            }
+        }
+    }
+}
 pub struct Player { pub name: String, pub paused: bool }
 impl Player {
     pub fn start(path: &Path, name: String) -> Result<Self, String> {

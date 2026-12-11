@@ -76,7 +76,7 @@ struct Easy {
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
     status: String, data: PathBuf, network_retry:Instant,
-    search: String, name_edit: String, avatar: u8, saved: Settings, downloads:net::DownloadSettings,
+    search: String, name_edit: String, saved: Settings, downloads:net::DownloadSettings,
     preview: Option<(String, egui::TextureHandle)>,
     auto_accept: bool, tray_enabled: bool, autostart: bool, background: bool, notifications:bool, open_on_click:bool, message_select_mode:bool, file_select_mode:bool,
     chat_search: String, show_files: bool, inbox_check: Instant,
@@ -157,7 +157,6 @@ impl Easy {
         #[cfg(target_os="windows")]
         if saved.autostart { if let Err(e)=windows_tray::autostart(true) { eprintln!("Easy autostart: {e}"); } }
         saved.limit = saved.limit.clamp(1, 10000);
-        saved.avatar %= 4;
         let chats: HashMap<String, Chat> = storage::load::<Vec<SavedChat>>(&data.join("history.json")).unwrap_or_default()
             .into_iter().map(|c| (c.peer.who.id.clone(), Chat { peer: c.peer, seen: None, messages: c.messages })).collect();
         let groups = storage::load::<Vec<groups::Group>>(&data.join("groups.json")).unwrap_or_default();
@@ -181,7 +180,7 @@ impl Easy {
             #[cfg(target_os="android")]
             inline_selection:None,
             dark: saved.dark, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
-            status, data, network_retry:Instant::now(), search: String::new(), name_edit, avatar: saved.avatar, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, notifications:saved.notifications, open_on_click:saved.open_on_click, message_select_mode:false,file_select_mode:false, downloads:saved.downloads.clone(), saved, preview: None,
+            status, data, network_retry:Instant::now(), search: String::new(), name_edit, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, notifications:saved.notifications, open_on_click:saved.open_on_click, message_select_mode:false,file_select_mode:false, downloads:saved.downloads.clone(), saved, preview: None,
             chat_search: String::new(), show_files: false, inbox_check: Instant::now() - Duration::from_secs(2),
             inflight: HashMap::new(), retry: HashMap::new(),
             groups, group_selected: None, group_new: false, group_name: String::new(), group_members: Default::default(), group_draft: String::new(),
@@ -325,7 +324,7 @@ impl Easy {
         if self.saved.downloads!=self.downloads{self.downloads=old;}else{self.status.clear();}
     }
     fn save_settings(&mut self) {
-        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, avatar: self.avatar, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart, background: self.background, notifications:self.notifications, open_on_click:self.open_on_click, downloads:self.downloads.clone() };
+        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart, background: self.background, notifications:self.notifications, open_on_click:self.open_on_click, downloads:self.downloads.clone() };
         if settings != self.saved {
             match storage::save(&self.data.join("settings.json"), &settings) {
                 Ok(()) => {if let Some(net)=&self.net{net.set_downloads(settings.downloads.clone());}self.saved = settings;},
@@ -1592,7 +1591,7 @@ impl eframe::App for Easy {
             if let Some(r) = &self.recorder {
                 let elapsed = r.started.elapsed().as_secs();
                 let mut action = if elapsed >= 300 { 1 } else { 0 };
-                egui::Window::new("Голосовое сообщение").constrain_to(safe).collapsible(false).show(ctx, |ui| {
+                egui::Window::new("Голосовое сообщение").order(egui::Order::Foreground).interactable(true).constrain_to(safe).collapsible(false).show(ctx, |ui| {
                     ui.label(format!("Запись · {}:{:02}", elapsed/60, elapsed%60));
                     ui.horizontal(|ui| {
                         if ui.button("Отправить").clicked() { action = 1; }
@@ -1607,7 +1606,7 @@ impl eframe::App for Easy {
             }
             if let Some(p) = &mut self.player {
                 let mut open = true;
-                egui::Window::new("Аудиоплеер").constrain_to(safe).open(&mut open).show(ctx, |ui| {
+                egui::Window::new("Аудиоплеер").order(egui::Order::Foreground).interactable(true).constrain_to(safe).open(&mut open).show(ctx, |ui| {
                     ui.label(&p.name);
                     ui.horizontal(|ui| {
                         if ui.button(if p.paused {"Играть"} else {"Пауза"}).clicked() { if let Err(e) = p.toggle() { self.status = e; } }
@@ -1618,8 +1617,11 @@ impl eframe::App for Easy {
             }
         }
         if self.settings {
+            egui::Area::new(egui::Id::new("settings-input-shield"))
+                .order(egui::Order::Middle).fixed_pos(safe.min).movable(false).interactable(true)
+                .show(ctx,|ui|{ui.allocate_exact_size(safe.size(),egui::Sense::click_and_drag());});
             let mut open = true;
-            egui::Window::new("Настройки").constrain_to(safe).open(&mut open).collapsible(false)
+            egui::Window::new("Настройки").order(egui::Order::Foreground).interactable(true).constrain_to(safe).open(&mut open).collapsible(false)
                 .resizable(true).default_width((safe.width()-32.0).clamp(240.0,440.0))
                 .show(ctx, |ui| {
                 egui::ScrollArea::vertical().max_height((safe.height()-90.0).max(60.0)).show(ui, |ui| {
@@ -1646,9 +1648,6 @@ impl eframe::App for Easy {
                         else { self.name_edit = n.who.name.clone(); }
                     }
                 }
-                ui.collapsing("Цвет аватара",|ui| { for i in 0..4 {
-                    if ui.selectable_label(self.avatar == i, format!("Цвет {}",i+1)).clicked() { self.avatar = i; }
-                }});
                 ui.separator();
                 ui.label(RichText::new("Сообщения и файлы").size(21.0).strong());
                 #[cfg(target_os = "android")]
@@ -1743,7 +1742,7 @@ impl eframe::App for Easy {
         }
         if let Some(peer)=self.device_icon_target.clone(){
             let mut open=true;let mut change=None;
-            egui::Window::new("Иконка устройства").open(&mut open).constrain_to(safe).collapsible(false).resizable(false).show(ctx,|ui|{
+            egui::Window::new("Иконка устройства").order(egui::Order::Foreground).interactable(true).open(&mut open).constrain_to(safe).collapsible(false).resizable(false).show(ctx,|ui|{
                 if let Some(c)=self.chats.get(&peer){ui.label(&c.peer.who.name);}
                 if ui.selectable_label(!self.device_icons.contains_key(&peer),"Автоматически").clicked(){change=Some(None);}
                 for (kind,name) in [(0,"Телефон"),(1,"Компьютер"),(2,"Планшет"),(3,"Ноутбук")]{
@@ -1758,7 +1757,7 @@ impl eframe::App for Easy {
         }
         if let Some(action)=self.confirm_delete.clone(){
             let mut open=true;let mut confirmed=false;let mut cancel=false;
-            egui::Window::new("Подтверждение удаления").open(&mut open).constrain_to(safe).collapsible(false).resizable(false).show(ctx,|ui|{
+            egui::Window::new("Подтверждение удаления").order(egui::Order::Foreground).interactable(true).open(&mut open).constrain_to(safe).collapsible(false).resizable(false).show(ctx,|ui|{
                 ui.label(match &action{
                     LocalAction::Chat(_)=>"Удалить локальную историю чата? Устройство может появиться снова.",
                     LocalAction::Message(..)=>"Удалить сообщение только на этом устройстве?",
@@ -1772,7 +1771,7 @@ impl eframe::App for Easy {
         }
         if let Some((name, texture)) = &self.preview {
             let mut open = true;
-            egui::Window::new(name.clone()).open(&mut open).constrain_to(safe).show(ctx, |ui| {
+            egui::Window::new(name.clone()).order(egui::Order::Foreground).interactable(true).open(&mut open).constrain_to(safe).show(ctx, |ui| {
                 let max = egui::vec2((safe.width() - 45.0).max(40.0), (safe.height() - 100.0).max(40.0));
                 let size = texture.size_vec2();
                 let scale = (max.x / size.x).min(max.y / size.y).min(1.0);
@@ -1782,7 +1781,7 @@ impl eframe::App for Easy {
         }
         if let Some(o) = self.offers.front() {
             let mut decision = None;
-            egui::Window::new("Входящий файл").constrain_to(safe).collapsible(false).show(ctx, |ui| {
+            egui::Window::new("Входящий файл").order(egui::Order::Foreground).interactable(true).constrain_to(safe).collapsible(false).show(ctx, |ui| {
                 ui.label(format!("{}: {}", o.peer.who.name, o.name));
                 ui.label(format!("{:.2} МБ", o.len as f64 / 1e6));
                 ui.horizontal(|ui| { if ui.button("Принять").clicked() { decision = Some(true); } if ui.button("Отклонить").clicked() { decision = Some(false); } });
