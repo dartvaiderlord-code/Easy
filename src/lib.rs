@@ -896,7 +896,7 @@ impl Easy {
                     ] {
                         if nav.add_sized(
                             egui::vec2(nav.available_width(),38.0),
-                            egui::Button::selectable(self.settings_section==index,label)
+                            egui::Button::new(label).selected(self.settings_section==index)
                         ).clicked(){self.settings_section=index;}
                     }
                 }
