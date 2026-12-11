@@ -73,7 +73,7 @@ struct Easy {
     message_picks:std::collections::BTreeSet<(String,usize,String)>, file_picks:std::collections::BTreeSet<PathBuf>,
     #[cfg(target_os="android")]
     inline_selection:Option<(String,chat_ui::InlineSelection)>,
-    selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
+    selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool, settings_section:u8,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
     status: String, data: PathBuf, network_retry:Instant,
     search: String, name_edit: String, saved: Settings, downloads:net::DownloadSettings,
@@ -179,7 +179,7 @@ impl Easy {
             context_target:None, confirm_delete:None,
             #[cfg(target_os="android")]
             inline_selection:None,
-            dark: saved.dark, settings: false, offers: VecDeque::new(), progress: HashMap::new(),
+            dark: saved.dark, settings: false, settings_section:0, offers: VecDeque::new(), progress: HashMap::new(),
             status, data, network_retry:Instant::now(), search: String::new(), name_edit, auto_accept: saved.auto_accept, tray_enabled: saved.tray, autostart: saved.autostart, background: saved.background, notifications:saved.notifications, open_on_click:saved.open_on_click, message_select_mode:false,file_select_mode:false, downloads:saved.downloads.clone(), saved, preview: None,
             chat_search: String::new(), show_files: false, inbox_check: Instant::now() - Duration::from_secs(2),
             inflight: HashMap::new(), retry: HashMap::new(),
@@ -871,6 +871,159 @@ impl Easy {
             }
         }
     }
+    #[cfg(not(target_os="android"))]
+    fn settings_page(&mut self, ui:&mut egui::Ui, ctx:&egui::Context) {
+        let height=ui.available_height();
+        let width=ui.available_width();
+        ui.spacing_mut().item_spacing=egui::vec2(10.0,8.0);
+        ui.horizontal(|ui|{
+            let nav_width=180.0_f32.min((width*0.30).max(145.0));
+            ui.allocate_ui_with_layout(
+                egui::vec2(nav_width,height),
+                egui::Layout::top_down(egui::Align::Min),
+                |nav|{
+                    nav.spacing_mut().item_spacing.y=8.0;
+                    nav.add_space(8.0);
+                    nav.label(RichText::new("РАЗДЕЛЫ").weak().size(12.0));
+                    nav.separator();
+                    for (index,label) in [
+                        (0,"Тема"),
+                        (1,"Устройство"),
+                        (2,"Сообщения и файлы"),
+                        (3,"Скорость"),
+                        (4,"Хранилище"),
+                        (5,"О приложении"),
+                    ] {
+                        if nav.add_sized(
+                            egui::vec2(nav.available_width(),38.0),
+                            egui::Button::selectable(self.settings_section==index,label)
+                        ).clicked(){self.settings_section=index;}
+                    }
+                }
+            );
+            ui.separator();
+            let content_width=ui.available_width().max(1.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(content_width,height),
+                egui::Layout::top_down(egui::Align::Min),
+                |content|{
+                    content.spacing_mut().item_spacing.y=13.0;
+                    content.spacing_mut().interact_size.y=34.0;
+                    content.spacing_mut().button_padding=egui::vec2(12.0,8.0);
+                    content.spacing_mut().icon_width=22.0;
+                    content.spacing_mut().icon_spacing=10.0;
+                    for (kind,font) in &mut content.style_mut().text_styles {
+                        font.size=match kind {
+                            egui::TextStyle::Heading=>24.0,
+                            egui::TextStyle::Small=>14.0,
+                            _=>17.0
+                        };
+                    }
+                    egui::ScrollArea::vertical().auto_shrink([false,false]).show(content,|page|{
+                        let title=match self.settings_section {
+                            0=>"Тема",
+                            1=>"Устройство",
+                            2=>"Сообщения и файлы",
+                            3=>"Скорость",
+                            4=>"Хранилище",
+                            _=>"О приложении",
+                        };
+                        page.add_space(5.0);
+                        page.heading(title);
+                        page.separator();
+                        match self.settings_section {
+                            0=>{
+                                page.label("Оформление приложения");
+                                let old=self.dark;
+                                page.horizontal(|ui|{
+                                    ui.selectable_value(&mut self.dark,false,"Светлая");
+                                    ui.selectable_value(&mut self.dark,true,"Тёмная");
+                                });
+                                if old!=self.dark{apply_theme(ctx,self.dark);}
+                            }
+                            1=>{
+                                page.label("Имя устройства");
+                                field!(self,page,name_edit,"Имя устройства",page.available_width().min(440.0),36.0,native_input::Target::Name);
+                                if page.button("Сохранить имя").clicked(){
+                                    if let Some(n)=&mut self.net{
+                                        if let Err(e)=n.rename(&self.data,&self.name_edit){self.status=e.to_string();}
+                                        else{self.name_edit=n.who.name.clone();}
+                                    }
+                                }
+                            }
+                            2=>{
+                                page.checkbox(&mut self.open_on_click,"Открывать файлы нажатием");
+                                if page.checkbox(&mut self.auto_accept,"Автоматически принимать файлы").changed(){
+                                    if let Some(n)=&self.net{n.set_auto_accept(self.auto_accept);}
+                                }
+                                #[cfg(target_os="windows")]
+                                {
+                                    page.separator();
+                                    page.checkbox(&mut self.notifications,"Уведомления");
+                                    page.add_enabled(self.tray.is_some(),egui::Checkbox::new(&mut self.tray_enabled,"Работа в фоне"));
+                                    let mut desired=self.autostart;
+                                    if page.checkbox(&mut desired,"Запускать вместе с Windows").changed(){
+                                        match windows_tray::autostart(desired){
+                                            Ok(())=>self.autostart=desired,
+                                            Err(e)=>self.status=format!("Автозапуск: {e}"),
+                                        }
+                                    }
+                                }
+                            }
+                            3=>{
+                                page.label("Исходящая скорость (на файл)");
+                                page.selectable_value(&mut self.unlimited,true,"Без ограничений");
+                                page.selectable_value(&mut self.unlimited,false,"Ограничить скорость");
+                                if self.unlimited{
+                                    page.label(RichText::new("Максимум возможностей вашей сети").weak());
+                                }else{
+                                    page.add(egui::Slider::new(&mut self.limit,1..=10000).logarithmic(true).suffix(" Мбит/с"));
+                                }
+                                page.label(RichText::new("Применяется к новым передачам").weak().small());
+                            }
+                            4=>{
+                                page.label("Папка загрузок");
+                                let folder=self.downloads.root(&self.data.join("received"));
+                                page.add(egui::Label::new(RichText::new(folder.display().to_string()).small()).wrap());
+                                page.horizontal_wrapped(|ui|{
+                                    if ui.button("Выбрать папку…").clicked(){
+                                        if let Some(path)=rfd::FileDialog::new().set_directory(&folder).pick_folder(){
+                                            let mut next=self.downloads.clone();next.folder=Some(path);self.change_downloads(next);
+                                        }
+                                    }
+                                    if ui.button("Открыть папку").clicked(){
+                                        if let Err(e)=std::fs::create_dir_all(&folder).and_then(|_|open_folder(&folder)){
+                                            self.status=format!("Папка загрузок: {e}");
+                                        }
+                                    }
+                                    if ui.add_enabled(self.downloads.folder.is_some(),egui::Button::new("По умолчанию")).clicked(){
+                                        let mut next=self.downloads.clone();next.folder=None;self.change_downloads(next);
+                                    }
+                                });
+                                let mut per=self.downloads.per_device;
+                                if page.checkbox(&mut per,"Отдельные папки для устройств").changed(){
+                                    let mut next=self.downloads.clone();next.per_device=per;self.change_downloads(next);
+                                }
+                                page.label(RichText::new("Только для новых передач. Старые файлы остаются на месте.").small().weak());
+                            }
+                            _=>{
+                                page.label(format!("Дружок {}",env!("CARGO_PKG_VERSION")));
+                                page.label(format!("Файлы: {}",self.downloads.root(&self.data.join("received")).display()));
+                                if page.button("Открыть журнал сети").clicked(){
+                                    let path=self.data.join("network.log");
+                                    if !path.exists(){let _=std::fs::write(&path,"");}
+                                    if let Err(e)=open_media(&path){self.status=e.to_string();}
+                                }
+                                page.separator();
+                                page.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
+                            }
+                        }
+                    });
+                }
+            );
+        });
+        self.save_settings();
+    }
     fn open_gallery(&mut self,peer:Option<String>,from_home:bool){self.message_picks.clear();self.message_select_mode=false;self.file_picks.clear();self.file_select_mode=false;self.gallery=true;self.gallery_peer=peer;self.gallery_from_home=from_home;self.gallery_search.clear();self.gallery_kind=None;self.gallery_page=0;}
     fn gallery_ui(&mut self, ui:&mut egui::Ui) {
         if !self.gallery { return; }
@@ -1540,7 +1693,19 @@ impl eframe::App for Easy {
             safe.max.y-=bottom;
         }
         let narrow = safe.width() < 620.0;
-        if !narrow||self.selected.is_none(){
+        if self.settings && !cfg!(target_os="android") {
+            egui::TopBottomPanel::top("top").show_separator_line(false).show(ctx,|ui|{
+                ui.horizontal(|ui|{
+                    if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
+                    ui.heading(RichText::new("Дружок").color(accent(self.dark)).size(25.0).strong());
+                    ui.separator();
+                    ui.heading("Настройки");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        if ui.button("← Назад").clicked(){self.settings=false;}
+                    });
+                });
+            });
+        } else if !narrow||self.selected.is_none(){
             egui::TopBottomPanel::top("top").show_separator_line(false).show(ctx,|ui|{
                 ui.horizontal(|ui|{
                     if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
@@ -1556,7 +1721,7 @@ impl eframe::App for Easy {
         if !self.status.is_empty() && !self.status.starts_with("Выбрано файлов:") { egui::TopBottomPanel::top("status").show_separator_line(false).show(ctx, |ui| {
             ui.horizontal(|ui| { if ui.button("×").clicked() { self.status.clear(); } ui.label(&self.status); });
         }); }
-        if !narrow {
+        if !narrow && !(self.settings && !cfg!(target_os="android")) {
             #[cfg(target_os="android")]
             egui::SidePanel::left("devices").default_width(300.0).min_width(210.0).show(ctx, |ui| self.list(ui));
             #[cfg(not(target_os="android"))]
@@ -1573,6 +1738,12 @@ impl eframe::App for Easy {
             }
         }
         egui::CentralPanel::default().show(ctx, |ui| {
+            #[cfg(not(target_os="android"))]
+            if self.settings {
+                self.settings_page(ui,ctx);
+            } else {
+                if self.gallery{self.gallery_ui(ui);}else if narrow && self.selected.is_none(){self.list(ui);}else{self.conversation(ui,narrow);}
+            }
             #[cfg(target_os="android")]
             {
                 let mut rect=ui.available_rect_before_wrap().intersect(safe);
@@ -1582,8 +1753,6 @@ impl eframe::App for Easy {
                 child.set_clip_rect(rect);child.set_width(rect.width());
                 if narrow&&self.selected.is_none(){self.list(&mut child);}else{self.conversation(&mut child,narrow);}
             }
-            #[cfg(not(target_os="android"))]
-            if self.gallery{self.gallery_ui(ui);}else if narrow && self.selected.is_none() { self.list(ui); } else { self.conversation(ui, narrow); }
         });
         // Group protocol, history and UI methods retained; group navigation hidden.
         // The desktop file manager is a primary screen, not an overlapping dialog.
@@ -1617,6 +1786,7 @@ impl eframe::App for Easy {
                 if !open { self.player = None; }
             }
         }
+        #[cfg(target_os="android")]
         if self.settings {
             egui::Area::new(egui::Id::new("settings-input-shield"))
                 .order(egui::Order::Middle).fixed_pos(safe.min).movable(false).interactable(true)
