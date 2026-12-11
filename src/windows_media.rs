@@ -94,7 +94,7 @@ impl Recorder {
         // Prefer a compact voice format, then fall back to common device-native rates.
         let mut selected=None;
         let mut last_error=0;
-        for (rate,channels) in [(16_000,1u16),(48_000,1),(44_100,1),(48_000,2),(44_100,2)]{
+        for (rate,channels) in [(SAMPLE_RATE,CHANNELS),(48_000,1),(44_100,1),(48_000,2),(44_100,2)]{
             let format=WaveFormatEx{
                 format_tag:1,channels,samples_per_sec:rate,
                 avg_bytes_per_sec:rate*channels as u32*(BITS_PER_SAMPLE as u32/8),
