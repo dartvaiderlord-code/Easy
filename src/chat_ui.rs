@@ -9,9 +9,9 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let v=if !enabled {&ui.visuals().widgets.noninteractive} else {ui.style().interact(&response)};
     let p=ui.painter();
     let dark=ui.visuals().dark_mode;
-    let bg=if name=="send" {send_fill(dark)} else if response.hovered() {if dark {Color32::from_rgb(101,108,99)} else {Color32::from_rgb(226,219,203)}} else if dark {Color32::from_rgb(83,89,82)} else {Color32::from_rgb(239,234,222)};
+    let bg=if name=="send" {send_fill(dark)} else if response.hovered(){if dark{Color32::from_rgb(77,111,72)}else{Color32::from_rgb(220,235,207)}}else{Color32::from_rgb(65,91,57)};
     if name=="send"{p.rect_filled(rect.shrink(2.0),12.0,bg);}else if response.hovered()||response.is_pointer_button_down_on(){p.rect_filled(rect.shrink(3.0),10.0,bg);}
-    let color=if name=="send" {outgoing_ink(dark)} else if dark {Color32::from_rgb(230,234,240)} else {v.fg_stroke.color};
+    let color=if name=="send" {outgoing_ink(dark)} else {Color32::from_rgb(239,242,235)};
     let c=rect.center();
     let at=|x:f32,y:f32| c+Vec2::new(x,y);
     let stroke=Stroke::new(1.8,color);
@@ -46,9 +46,9 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
 pub fn mode_icon(ui:&mut egui::Ui,kind:&str,selected:bool)->egui::Response{
     let (r,response)=ui.allocate_exact_size(Vec2::new(32.0,30.0),egui::Sense::click());
     let dark=ui.visuals().dark_mode;
-    let bg=if selected{if dark{Color32::from_rgb(57,99,63)}else{Color32::from_rgb(205,231,179)}}else{ui.visuals().widgets.inactive.bg_fill};
+    let bg=if selected{if dark{Color32::from_rgb(57,99,63)}else{Color32::from_rgb(205,231,179)}}else{Color32::from_rgb(65,91,57)};
     let p=ui.painter();p.rect_filled(r,8.0,bg);
-    let color=if dark{Color32::from_rgb(235,240,233)}else{Color32::from_rgb(48,66,40)};
+    let color=Color32::from_rgb(239,242,235);
     let stroke=Stroke::new(1.8,color);let c=r.center();
     if kind=="grid"{for x in [-6.0,6.0]{for y in [-6.0,6.0]{p.rect_stroke(egui::Rect::from_center_size(c+Vec2::new(x,y),Vec2::splat(8.0)),2.0,stroke,egui::StrokeKind::Inside);}}}
     else if kind=="attach"{p.line(vec![c+Vec2::new(-7.0,0.0),c+Vec2::new(7.0,0.0)],stroke);p.line_segment([c+Vec2::new(0.0,-7.0),c+Vec2::new(0.0,7.0)],stroke);}
@@ -240,7 +240,7 @@ pub fn device(ui:&mut egui::Ui,name:&str,size:f32) {
 pub fn device_with_kind(ui:&mut egui::Ui,k:u8,size:f32) -> egui::Response {
     let (r,response)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::click());
     let p=ui.painter();let center=r.center();let k=k.min(3);let q=size/44.0;
-    let colors=[Color32::from_rgb(65,91,57),Color32::from_rgb(62,65,70),Color32::from_rgb(74,76,80),Color32::from_rgb(59,80,54)];
+    let colors=[Color32::from_rgb(65,91,57);4];
     p.circle_filled(center,size*0.49,colors[k as usize]);
     let stroke=Stroke::new(1.9*q,Color32::from_rgb(239,242,235));
     let at=|x:f32,y:f32|center+Vec2::new(x*q,y*q);

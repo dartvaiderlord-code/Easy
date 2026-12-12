@@ -884,7 +884,6 @@ impl Easy {
                 |nav|{
                     nav.spacing_mut().item_spacing.y=8.0;
                     nav.add_space(8.0);
-                    nav.label(RichText::new("РАЗДЕЛЫ").weak().size(12.0));
                     nav.separator();
                     for (index,label) in [
                         (0,"Тема"),
@@ -896,7 +895,7 @@ impl Easy {
                     ] {
                         if nav.add_sized(
                             egui::vec2(nav.available_width(),38.0),
-                            egui::Button::new(label).selected(self.settings_section==index)
+                            egui::Button::new(label).selected(self.settings_section==index).corner_radius(12.0).stroke(egui::Stroke::NONE)
                         ).clicked(){self.settings_section=index;}
                     }
                 }
@@ -975,11 +974,11 @@ impl Easy {
                                 page.selectable_value(&mut self.unlimited,true,"Без ограничений");
                                 page.selectable_value(&mut self.unlimited,false,"Ограничить скорость");
                                 if self.unlimited{
-                                    page.label(RichText::new("Максимум возможностей вашей сети").weak());
+                                    // No extra speed-mode explanation.
                                 }else{
                                     page.add(egui::Slider::new(&mut self.limit,1..=10000).logarithmic(true).suffix(" Мбит/с"));
                                 }
-                                page.label(RichText::new("Применяется к новым передачам").weak().small());
+                                // Speed changes affect new transfers.
                             }
                             4=>{
                                 page.label("Папка загрузок");
@@ -1004,7 +1003,7 @@ impl Easy {
                                 if page.checkbox(&mut per,"Отдельные папки для устройств").changed(){
                                     let mut next=self.downloads.clone();next.per_device=per;self.change_downloads(next);
                                 }
-                                page.label(RichText::new("Только для новых передач. Старые файлы остаются на месте.").small().weak());
+                                // Existing files are never moved when the download folder changes.
                             }
                             _=>{
                                 page.label(format!("Дружок {}",env!("CARGO_PKG_VERSION")));
@@ -1015,7 +1014,6 @@ impl Easy {
                                     if let Err(e)=open_media(&path){self.status=e.to_string();}
                                 }
                                 page.separator();
-                                page.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
                             }
                         }
                     });
@@ -1144,7 +1142,7 @@ impl Easy {
                                     if tiles{render(ui,&mut self.thumbs,&mut action);details(ui,&mut action);}
                                     else{ui.horizontal_top(|ui|{render(ui,&mut self.thumbs,&mut action);let w=ui.available_width().max(40.0);ui.allocate_ui_with_layout(egui::vec2(w,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{ui.set_max_width(w);details(ui,&mut action);});});}
                                 });
-                                if picked{ui.painter().rect_stroke(card.response.rect.shrink(1.0),13.0,egui::Stroke::new(2.0,accent(self.dark)),egui::StrokeKind::Inside);}
+                                if picked{ui.painter().rect_stroke(card.response.rect.shrink(1.5),13.0,egui::Stroke::new(2.0,accent(self.dark)),egui::StrokeKind::Inside);}
                                 let hit=card.response.rect.intersect(ui.clip_rect());
                                 let click=ui.interact(hit,egui::Id::new(("file-card",path)),egui::Sense::click());
                                 let hold=if self.open_on_click{chat_ui::hold(ui,click.id.with("hold"),hit)}else{chat_ui::Hold::None};
@@ -1452,7 +1450,7 @@ impl Easy {
                             }
                             media_clicked
                         });
-                        if chosen{ui.painter().rect_stroke(card.response.rect.shrink(0.75),12.0,egui::Stroke::new(1.5,accent(self.dark)),egui::StrokeKind::Inside);}
+                        if chosen{ui.painter().rect_stroke(card.response.rect.shrink(1.5),12.0,egui::Stroke::new(1.5,accent(self.dark)),egui::StrokeKind::Inside);}
                         let bubble_rect=card.response.rect.intersect(ui.clip_rect());
                         #[cfg(not(target_os="android"))]
                         let click=chat_ui::message_response(ui,egui::Id::new(("message-v2",&id,index)),bubble_rect,text_response.as_ref());
@@ -1701,7 +1699,7 @@ impl eframe::App for Easy {
                     ui.separator();
                     ui.heading("Настройки");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        if ui.button("← Назад").clicked(){self.settings=false;}
+                        if chat_ui::icon(ui,"back",true).on_hover_text("Назад").clicked(){self.settings=false;}
                     });
                 });
             });
