@@ -76,6 +76,7 @@ struct Easy {
     message_picks:std::collections::BTreeSet<(String,usize,String)>, file_picks:std::collections::BTreeSet<PathBuf>,
     #[cfg(target_os="android")]
     inline_selection:Option<(String,chat_ui::InlineSelection)>,
+    message_font_size: u8,
     selected: Option<String>, draft: String, limit: u32, unlimited: bool, dark: bool, settings: bool,
     offers: VecDeque<Offer>, progress: HashMap<String, (u64, u64, f64)>,
     status: String, data: PathBuf, network_retry:Instant,
@@ -178,6 +179,7 @@ impl Easy {
         Self {
             #[cfg(not(target_os="android"))]
             device_sidebar_width:300.0,
+            message_font_size: saved.message_font_size.clamp(*storage::MESSAGE_SIZES.start(), *storage::MESSAGE_SIZES.end()),
             net, rx, chats, device_icons, device_icon_target:None, message_picks:Default::default(),file_picks:Default::default(),selected: None, draft: String::new(), limit: saved.limit, unlimited: saved.unlimited,
             context_target:None, confirm_delete:None,
             #[cfg(target_os="android")]
@@ -327,7 +329,7 @@ impl Easy {
         if self.saved.downloads!=self.downloads{self.downloads=old;}else{self.status.clear();}
     }
     fn save_settings(&mut self) {
-        let settings = Settings { dark: self.dark, limit: self.limit, unlimited: self.unlimited, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart, background: self.background, notifications:self.notifications, open_on_click:self.open_on_click, downloads:self.downloads.clone() };
+        let settings = Settings { message_font_size: self.message_font_size, dark: self.dark, limit: self.limit, unlimited: self.unlimited, auto_accept: self.auto_accept, tray: self.tray_enabled, autostart: self.autostart, background: self.background, notifications:self.notifications, open_on_click:self.open_on_click, downloads:self.downloads.clone() };
         if settings != self.saved {
             match storage::save(&self.data.join("settings.json"), &settings) {
                 Ok(()) => {if let Some(net)=&self.net{net.set_downloads(settings.downloads.clone());}self.saved = settings;},
@@ -484,7 +486,7 @@ impl Easy {
                                     }
                                     if !e.file_errors.is_empty() && ui.button("Повторить").clicked() {retry_file=Some(e.packet.id.clone());}
                                 }
-                            } else { ui.add(egui::Label::new(&e.packet.text).wrap()); }
+                            } else { ui.add(egui::Label::new(RichText::new(&e.packet.text).size(self.message_font_size as f32)).wrap()); }
                             if mine { ui.label(RichText::new(if e.pending.is_empty() {"Доставлено всем".into()} else {format!("Ожидают: {}",e.pending.len())}).color(palette(self.dark).muted).small()); }
                         });
                     });
@@ -714,25 +716,18 @@ impl Easy {
                 let subtitle:String=c.messages.last().map(|m|m.summary().chars().take(38).collect()).unwrap_or_default();
                 let color=colors.card(selected);
                 let frame=egui::Frame::new().fill(color).corner_radius(12).inner_margin(if cfg!(target_os="android"){10}else{7});
-                let mut folder_clicked=false;let mut folder_rect=None;let mut avatar_rect=None;let mut avatar_clicked=false;
-                let response=frame.show(ui,|ui|{
-                    ui.set_width((ui.available_width()-2.0).max(0.0));
-                    ui.horizontal(|ui|{
-                        if !cfg!(target_os="android"){ui.spacing_mut().item_spacing=egui::vec2(6.0,2.0);}
-                        let avatar=chat_ui::device_with_kind(ui,self.peer_icon(&k,&c.peer.who.name),if cfg!(target_os="android"){46.0}else{38.0}).on_hover_text("Изменить иконку устройства");avatar_rect=Some(avatar.rect);avatar_clicked=avatar.clicked();
-                        let text_width=(ui.available_width()-42.0-ui.spacing().item_spacing.x-2.0).max(0.0);
-                        ui.allocate_ui_with_layout(egui::vec2(text_width,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
-                            ui.set_width(text_width);
-                            if !cfg!(target_os="android"){ui.spacing_mut().item_spacing.y=1.0;ui.spacing_mut().interact_size.y=16.0;}
-                            ui.add(egui::Label::new(RichText::new(&c.peer.who.name).size(15.0).strong()).truncate());
-                            chat_ui::presence(ui,connected);
-                            if !subtitle.is_empty(){ui.add(egui::Label::new(RichText::new(subtitle).size(12.0).color(colors.muted)).truncate());}
-                        });
-                        let f=chat_ui::icon(ui,"folder",true).on_hover_text("Файлы устройства");folder_rect=Some(f.rect);folder_clicked=f.clicked();
-                    });
-                }).response;
-                let mut clickable=response.rect;if let Some(r)=folder_rect{clickable.max.x=r.min.x.max(clickable.min.x);}if let Some(r)=avatar_rect{clickable.min.x=r.max.x.min(clickable.max.x);}
-                if avatar_clicked{self.device_icon_target=Some(k.clone());}
+                let row = frame.show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 2.0).max(0.0));
+                    let name = &c.peer.who.name;
+                    chat_ui::device_row(ui, self.peer_icon(&k, name), name, connected, &subtitle)
+                });
+                let response = row.response;
+                let (avatar, folder) = row.inner;
+                let mut folder_clicked = folder.clicked();
+                let mut clickable = response.rect;
+                clickable.max.x = folder.rect.left().max(clickable.min.x);
+                clickable.min.x = avatar.rect.right().min(clickable.max.x);
+                if avatar.clicked() { self.device_icon_target = Some(k.clone()); }
                 let click=ui.interact(clickable,egui::Id::new(("device", &k)),egui::Sense::click());
                 #[cfg(target_os="android")]
                 {
@@ -1149,7 +1144,12 @@ impl Easy {
             if narrow&&chat_ui::icon(ui,"back",true).clicked(){self.message_picks.clear();self.message_select_mode=false;self.selected=None;self.chat_menu=false;}
             if let Some(c)=self.chats.get(&id){
                 if chat_ui::device_with_kind(ui,self.peer_icon(&id,&c.peer.who.name),38.0).on_hover_text("Изменить иконку устройства").clicked(){self.device_icon_target=Some(id.clone());}
-                ui.vertical(|ui|{ui.label(RichText::new(&c.peer.who.name).size(17.0).strong());chat_ui::presence(ui,online(c));});
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.spacing_mut().interact_size.y = 16.0;
+                    ui.label(RichText::new(&c.peer.who.name).size(17.0).strong());
+                    chat_ui::presence(ui, online(c));
+                });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                 if narrow&&chat_ui::icon(ui,"folder",true).on_hover_text("Файлы чата").clicked(){self.open_gallery(Some(id.clone()),false);}
@@ -1197,6 +1197,7 @@ impl Easy {
         let mut selection=self.inline_selection.take().filter(|(peer,_)|peer==&id).map(|(_,s)|s);
         #[cfg(target_os="android")]
         if let Some(s)=&selection{if self.chats.get(&id).and_then(|c|c.messages.get(s.message)).map_or(true,|m|!matches!(&m.content,Content::Text(t) if t==&s.text)){selection=None;}}
+        let message_font = egui::FontId::proportional(self.message_font_size as f32);
         let scroll=egui::ScrollArea::vertical().id_salt(("bounded-chat-v3",&id)).max_height(room).min_scrolled_height(0.0).auto_shrink([false,false]).stick_to_bottom(true);
         #[cfg(not(target_os="android"))]
         let scroll=scroll.drag_to_scroll(false);
@@ -1225,7 +1226,7 @@ impl Easy {
                     let time_width=ui.painter().layout_no_wrap(time.clone(),egui::FontId::proportional(10.0),ink).size().x+if mine{22.0}else{0.0};
                     let (content_width,one_line)=match &message.content{
                         Content::Text(text)=>{
-                            let width=ui.painter().layout_no_wrap(text.clone(),egui::FontId::proportional(17.0),ink).size().x;
+                            let width=ui.painter().layout_no_wrap(text.clone(),message_font.clone(),ink).size().x;
                             let inline=!text.contains('\n')&&width+time_width+8.0<=inner_max;
                             (if inline{width+time_width+8.0}else{inner_max},inline)
                         },
@@ -1260,9 +1261,7 @@ impl Easy {
                             let mut media_clicked=(false,false,None);
                             match &message.content{
                                 Content::Text(text)=>{
-                                    let mut job=egui::text::LayoutJob::simple(text.clone(),egui::FontId::proportional(17.0),ink,content_width);
-                                    job.wrap.break_anywhere=true;
-                                    let galley=ui.painter().layout_job(job);
+                                    let galley = ui.painter().layout(text.clone(), message_font.clone(), ink, content_width);
                                     if one_line{
                                         ui.horizontal(|ui|{
                                             let response=ui.add(egui::Label::new(galley.clone()).selectable(!cfg!(target_os="android")));
@@ -1482,6 +1481,22 @@ impl Easy {
             });
             if old!=self.dark {apply_theme(ctx,self.dark);}
             ui.separator();
+            #[cfg(not(target_os = "android"))]
+            {
+                ui.label(RichText::new("Размер шрифта сообщений").size(21.0).strong());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 170.0).max(70.0);
+                    ui.add(egui::Slider::new(&mut self.message_font_size, storage::MESSAGE_SIZES));
+                    if ui.button("Сбросить").clicked() {
+                        self.message_font_size = storage::DEFAULT_MESSAGE_SIZE;
+                    }
+                });
+                let colors = palette(self.dark);
+                egui::Frame::new().fill(colors.outgoing).corner_radius(12).inner_margin(7).show(ui, |ui| {
+                    ui.label(RichText::new("Пример сообщения").size(self.message_font_size as f32).color(colors.outgoing_ink));
+                });
+                ui.separator();
+            }
             ui.label(RichText::new("Устройство").size(21.0).strong());
             ui.label("Имя устройства");
             field!(self,ui,name_edit,"Имя устройства",ui.available_width(),34.0,native_input::Target::Name);
@@ -2045,6 +2060,37 @@ mod theme_tests{
 #[cfg(all(test,not(target_os="android")))]
 mod sidebar_tests{
     use super::*;
+    #[test]
+    fn device_text_and_both_icons_share_the_row_center() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, false);
+        for width in [210.0, 300.0] {
+            for preview in ["", "Привет", "voice-1234567890-long-recording-file-name.wav"] {
+                let mut centers = (0.0, 0.0);
+                let out = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_width(width);
+                        let (avatar, folder) = chat_ui::device_row(ui, 0, "Android · 1e34", false, preview);
+                        centers = (avatar.rect.center().y, folder.rect.center().y);
+                    });
+                });
+                let mut lines = egui::Rect::NOTHING;
+                let mut count = 0;
+                for shape in out.shapes {
+                    if let egui::Shape::Text(text) = shape.shape {
+                        lines = lines.union(egui::Rect::from_min_size(text.pos, text.galley.size()));
+                        assert_eq!(text.galley.rows.len(), 1);
+                        count += 1;
+                    }
+                }
+                assert_eq!(count, if preview.is_empty() { 2 } else { 3 });
+                for y in [centers.0, centers.1] {
+                    assert!((lines.center().y - y).abs() <= 1.5, "{lines:?} vs {y}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn panel_never_creeps_from_content_overflow(){
         let ctx=egui::Context::default();

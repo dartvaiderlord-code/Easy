@@ -2,8 +2,9 @@ use eframe::egui::{self, Color32, Pos2, Stroke, Vec2};
 use std::{collections::{HashMap,VecDeque},path::{Path,PathBuf},sync::mpsc};
 use crate::media::{self,Kind};
 use crate::palette::palette;
+const ICON_SIZE: Vec2 = Vec2::new(42.0, 40.0);
 pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
-    let (rect,response)=ui.allocate_exact_size(Vec2::new(42.0,40.0),if enabled {egui::Sense::click()} else {egui::Sense::hover()});
+    let (rect,response)=ui.allocate_exact_size(ICON_SIZE,if enabled {egui::Sense::click()} else {egui::Sense::hover()});
     let p=ui.painter();
     let colors=palette(ui.visuals().dark_mode);
     if name=="send" {
@@ -254,6 +255,50 @@ pub fn device_with_kind(ui:&mut egui::Ui,k:u8,size:f32) -> egui::Response {
     }
     response
 }
+pub fn device_row(
+    ui: &mut egui::Ui,
+    kind: u8,
+    name: &str,
+    online: bool,
+    preview: &str,
+) -> (egui::Response, egui::Response) {
+    // A zero-height column in a centered row starts halfway down the avatar.
+    // Reserve the height of the actual lines before placing any of the three columns.
+    let avatar_size: f32 = if cfg!(target_os = "android") { 46.0 } else { 38.0 };
+    let (title_height, small_height) = ui.fonts(|fonts| (
+        fonts.row_height(&egui::FontId::proportional(15.0)),
+        fonts.row_height(&egui::FontId::proportional(12.0)),
+    ));
+    let status_height = small_height.max(16.0);
+    let gap = 1.0;
+    let text_height = title_height + gap + status_height
+        + if preview.is_empty() { 0.0 } else { gap + small_height };
+    ui.spacing_mut().interact_size.y = text_height.max(avatar_size).max(ICON_SIZE.y);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let avatar = device_with_kind(ui, kind, avatar_size)
+            .on_hover_text("Изменить иконку устройства");
+        let width = (ui.available_width() - ICON_SIZE.x - ui.spacing().item_spacing.x - 2.0).max(0.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, text_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = gap;
+                ui.spacing_mut().interact_size.y = status_height;
+                ui.add(egui::Label::new(egui::RichText::new(name).size(15.0).strong()).truncate());
+                presence(ui, online);
+                if !preview.is_empty() {
+                    let muted = palette(ui.visuals().dark_mode).muted;
+                    ui.add(egui::Label::new(egui::RichText::new(preview).size(12.0).color(muted)).truncate());
+                }
+            },
+        );
+        let folder = icon(ui, "folder", true).on_hover_text("Файлы устройства");
+        (avatar, folder)
+    }).inner
+}
+
 pub fn presence(ui:&mut egui::Ui,online:bool) {
     ui.horizontal(|ui|{
         let colors=palette(ui.visuals().dark_mode);
