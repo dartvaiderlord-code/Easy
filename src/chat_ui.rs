@@ -38,6 +38,7 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
         "menu" => {for y in [-7.0,0.0,7.0] {p.circle_filled(at(0.0,y),1.8,color);}},
         "back" => {p.line(vec![at(4.0,-9.0),at(-5.0,0.0),at(4.0,9.0)],stroke);},
         "next" => {p.line(vec![at(-4.0,-9.0),at(5.0,0.0),at(-4.0,9.0)],stroke);},
+        "close" => {p.line_segment([at(-5.5,-5.5),at(5.5,5.5)],stroke);p.line_segment([at(-5.5,5.5),at(5.5,-5.5)],stroke);},
         _ => {p.line_segment([at(-7.0,0.0),at(7.0,0.0)],stroke);p.line_segment([at(0.0,-7.0),at(0.0,7.0)],stroke);}
     }
     response
