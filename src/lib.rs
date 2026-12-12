@@ -42,6 +42,7 @@ fn message_stamp(m:&Message)->String{
         format!("{:016x}",h.finish())
     })
 }
+fn disable_background_when_settings_open(ui:&mut egui::Ui,settings_open:bool){if settings_open{ui.disable();}}
 
 #[derive(Clone)]
 enum ContextTarget { Chat(String), Message(String,usize) }
@@ -1542,6 +1543,7 @@ impl eframe::App for Easy {
         let narrow = safe.width() < 620.0;
         if !narrow||self.selected.is_none(){
             egui::TopBottomPanel::top("top").show_separator_line(false).show(ctx,|ui|{
+                disable_background_when_settings_open(ui,self.settings);
                 ui.horizontal(|ui|{
                     if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
                     ui.heading(RichText::new("Интерком").color(accent(self.dark)).size(25.0).strong());
@@ -1554,14 +1556,15 @@ impl eframe::App for Easy {
             });
         }
         if !self.status.is_empty() && !self.status.starts_with("Выбрано файлов:") { egui::TopBottomPanel::top("status").show_separator_line(false).show(ctx, |ui| {
+            disable_background_when_settings_open(ui,self.settings);
             ui.horizontal(|ui| { if ui.button("×").clicked() { self.status.clear(); } ui.label(&self.status); });
         }); }
         if !narrow {
             #[cfg(target_os="android")]
-            egui::SidePanel::left("devices").default_width(300.0).min_width(210.0).show(ctx, |ui| self.list(ui));
+            egui::SidePanel::left("devices").default_width(300.0).min_width(210.0).show(ctx, |ui| {disable_background_when_settings_open(ui,self.settings);self.list(ui)});
             #[cfg(not(target_os="android"))]
             {
-                let panel=bounded_device_panel(ctx,self.device_sidebar_width,|ui|self.list(ui));
+                let panel=bounded_device_panel(ctx,self.device_sidebar_width,|ui|{disable_background_when_settings_open(ui,self.settings);self.list(ui)});
                 // The divider is a separate explicit interaction, never derived from content width.
                 let edge=panel.response.rect.right();
                 let grab=egui::Rect::from_x_y_ranges((edge-4.0)..=(edge+4.0),panel.response.rect.y_range());
@@ -1573,6 +1576,7 @@ impl eframe::App for Easy {
             }
         }
         egui::CentralPanel::default().show(ctx, |ui| {
+            disable_background_when_settings_open(ui,self.settings);
             #[cfg(target_os="android")]
             {
                 let mut rect=ui.available_rect_before_wrap().intersect(safe);
@@ -1588,7 +1592,7 @@ impl eframe::App for Easy {
         // Group protocol, history and UI methods retained; group navigation hidden.
         // The desktop file manager is a primary screen, not an overlapping dialog.
         #[cfg(target_os = "windows")]
-        {
+        if !self.settings {
             if let Some(r) = &self.recorder {
                 let elapsed = r.started.elapsed().as_secs();
                 let mut action = if elapsed >= 300 { 1 } else { 0 };
@@ -1618,110 +1622,102 @@ impl eframe::App for Easy {
             }
         }
         if self.settings {
-            // A real egui modal layer blocks pointer input to every widget behind the
-            // settings window. The transparent backdrop keeps the 1.0.9 appearance.
-            let modal = egui::Modal::new(egui::Id::new("settings-modal"))
-                .backdrop_color(Color32::TRANSPARENT)
-                .frame(egui::Frame::NONE)
-                .show(ctx, |_modal_ui| {
-                    let mut open = true;
-                    egui::Window::new("Настройки").order(egui::Order::Foreground).interactable(true).constrain_to(safe).open(&mut open).collapsible(false)
-                        .resizable(true).default_width((safe.width()-32.0).clamp(240.0,440.0))
-                        .show(ctx, |ui| {
-                            egui::ScrollArea::vertical().max_height((safe.height()-90.0).max(60.0)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y=15.0;
-                ui.spacing_mut().interact_size.y=34.0;
-                ui.spacing_mut().button_padding=egui::vec2(12.0,8.0);
-                ui.spacing_mut().icon_width=22.0;
-                ui.spacing_mut().icon_spacing=10.0;
-                for (kind,font) in &mut ui.style_mut().text_styles {font.size=match kind {egui::TextStyle::Heading=>22.0,egui::TextStyle::Small=>14.0,_=>17.0};}
-                ui.label(RichText::new("Тема").size(21.0).strong());
-                let old=self.dark;
-                ui.horizontal(|ui|{
-                    ui.selectable_value(&mut self.dark,false,"Светлая");
-                    ui.selectable_value(&mut self.dark,true,"Тёмная");
-                });
-                if old!=self.dark {apply_theme(ctx,self.dark);}
-                ui.separator();
-                ui.label(RichText::new("Устройство").size(21.0).strong());
-                ui.label("Имя устройства");
-                field!(self,ui,name_edit,"Имя устройства",ui.available_width(),34.0,native_input::Target::Name);
-                if ui.button("Сохранить имя").clicked() {
-                    if let Some(n) = &mut self.net {
-                        if let Err(e) = n.rename(&self.data, &self.name_edit) { self.status = e.to_string(); }
-                        else { self.name_edit = n.who.name.clone(); }
-                    }
-                }
-                ui.separator();
-                ui.label(RichText::new("Сообщения и файлы").size(21.0).strong());
-                #[cfg(target_os = "android")]
-                if ui.checkbox(&mut self.background, "Работа в фоне").changed() {
-                    if let Some(app) = &self.android_app {
-                        if let Err(e) = android_files::background(app, self.background) { self.status = e; self.background = false; }
-                    }
-                }
-                #[cfg(target_os = "android")]
-                ui.label(RichText::new("Фоновая работа до закрытия приложения; Android может остановить процесс.").weak().small());
-                if ui.checkbox(&mut self.open_on_click,"Открывать файлы нажатием").changed(){self.message_picks.clear();self.message_select_mode=false;self.file_picks.clear();self.file_select_mode=false;self.message_select_mode=false;self.file_select_mode=false;}
-                if ui.checkbox(&mut self.auto_accept, "Автоматически принимать файлы").changed() {
-                    if let Some(n) = &self.net { n.set_auto_accept(self.auto_accept); }
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    ui.checkbox(&mut self.notifications,"Уведомления");
-                    ui.add_enabled(self.tray.is_some(), egui::Checkbox::new(&mut self.tray_enabled, "Работа в фоне"));
-                    let mut desired = self.autostart;
-                    if ui.checkbox(&mut desired, "Запускать вместе с Windows").changed() {
-                        match windows_tray::autostart(desired) {
-                            Ok(()) => self.autostart = desired,
-                            Err(e) => self.status = format!("Автозапуск: {e}"),
-                        }
-                    }
-                }
-                ui.separator();
-                ui.label(RichText::new("Скорость").size(21.0).strong());
-                ui.label("Исходящая скорость (на файл)");
-                ui.selectable_value(&mut self.unlimited, true, "Без ограничений");
-                ui.selectable_value(&mut self.unlimited, false, "Ограничить скорость");
-                if self.unlimited {
-                    ui.label(RichText::new("Максимум возможностей вашей сети").weak());
-                } else {
-                    ui.add(egui::Slider::new(&mut self.limit, 1..=10000).logarithmic(true).suffix(" Мбит/с"));
-                }
-                ui.label(RichText::new("Применяется к новым передачам").weak().small());
-                #[cfg(not(target_os="android"))]
-                {
-                    ui.separator();ui.label(RichText::new("Хранилище").size(21.0).strong());
-                    ui.label("Папка загрузок");
-                    let folder=self.downloads.root(&self.data.join("received"));
-                    ui.add(egui::Label::new(RichText::new(folder.display().to_string()).small()).wrap());
-                    ui.horizontal_wrapped(|ui|{
-                        if ui.button("Выбрать папку…").clicked(){
-                            if let Some(path)=rfd::FileDialog::new().set_directory(&folder).pick_folder(){let mut next=self.downloads.clone();next.folder=Some(path);self.change_downloads(next);}
-                        }
-                        if ui.button("Открыть папку").clicked(){if let Err(e)=std::fs::create_dir_all(&folder).and_then(|_|open_folder(&folder)){self.status=format!("Папка загрузок: {e}");}}
-                        if ui.add_enabled(self.downloads.folder.is_some(),egui::Button::new("По умолчанию")).clicked(){let mut next=self.downloads.clone();next.folder=None;self.change_downloads(next);}
-                    });
-                    let mut per=self.downloads.per_device;
-                    if ui.checkbox(&mut per,"Отдельные папки для устройств").changed(){let mut next=self.downloads.clone();next.per_device=per;self.change_downloads(next);}
-                    ui.label(RichText::new("Только для новых передач. Старые файлы остаются на месте.").small().weak());
-                }
-                ui.collapsing("О приложении",|ui|{
-                    ui.label(format!("Интерком {}",env!("CARGO_PKG_VERSION")));
-                    ui.label(format!("Файлы: {}", self.downloads.root(&self.data.join("received")).display()));
-                    #[cfg(not(target_os="android"))]
-                    if ui.button("Открыть журнал сети").clicked(){let path=self.data.join("network.log");if !path.exists(){let _=std::fs::write(&path,"");}if let Err(e)=open_media(&path){self.status=e.to_string();}}
-                });
-                ui.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
-                            });
+            let mut open=true;
+            egui::Window::new("Настройки").order(egui::Order::Foreground).interactable(true).constrain_to(safe).open(&mut open).collapsible(false)
+                .resizable(true).default_width((safe.width()-32.0).clamp(240.0,440.0))
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().max_height((safe.height()-90.0).max(60.0)).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y=15.0;
+                        ui.spacing_mut().interact_size.y=34.0;
+                        ui.spacing_mut().button_padding=egui::vec2(12.0,8.0);
+                        ui.spacing_mut().icon_width=22.0;
+                        ui.spacing_mut().icon_spacing=10.0;
+                        for (kind,font) in &mut ui.style_mut().text_styles {font.size=match kind {egui::TextStyle::Heading=>22.0,egui::TextStyle::Small=>14.0,_=>17.0};}
+                        ui.label(RichText::new("Тема").size(21.0).strong());
+                        let old=self.dark;
+                        ui.horizontal(|ui|{
+                            ui.selectable_value(&mut self.dark,false,"Светлая");
+                            ui.selectable_value(&mut self.dark,true,"Тёмная");
                         });
-                    open
+                        if old!=self.dark {apply_theme(ctx,self.dark);}
+                        ui.separator();
+                        ui.label(RichText::new("Устройство").size(21.0).strong());
+                        ui.label("Имя устройства");
+                        field!(self,ui,name_edit,"Имя устройства",ui.available_width(),34.0,native_input::Target::Name);
+                        if ui.button("Сохранить имя").clicked() {
+                            if let Some(n) = &mut self.net {
+                                if let Err(e) = n.rename(&self.data, &self.name_edit) { self.status = e.to_string(); }
+                                else { self.name_edit = n.who.name.clone(); }
+                            }
+                        }
+                        ui.separator();
+                        ui.label(RichText::new("Сообщения и файлы").size(21.0).strong());
+                        #[cfg(target_os = "android")]
+                        if ui.checkbox(&mut self.background, "Работа в фоне").changed() {
+                            if let Some(app) = &self.android_app {
+                                if let Err(e) = android_files::background(app, self.background) { self.status = e; self.background = false; }
+                            }
+                        }
+                        #[cfg(target_os = "android")]
+                        ui.label(RichText::new("Фоновая работа до закрытия приложения; Android может остановить процесс.").weak().small());
+                        if ui.checkbox(&mut self.open_on_click,"Открывать файлы нажатием").changed(){self.message_picks.clear();self.message_select_mode=false;self.file_picks.clear();self.file_select_mode=false;self.message_select_mode=false;self.file_select_mode=false;}
+                        if ui.checkbox(&mut self.auto_accept, "Автоматически принимать файлы").changed() {
+                            if let Some(n) = &self.net { n.set_auto_accept(self.auto_accept); }
+                        }
+                        #[cfg(target_os = "windows")]
+                        {
+                            ui.checkbox(&mut self.notifications,"Уведомления");
+                            ui.add_enabled(self.tray.is_some(), egui::Checkbox::new(&mut self.tray_enabled, "Работа в фоне"));
+                            let mut desired = self.autostart;
+                            if ui.checkbox(&mut desired, "Запускать вместе с Windows").changed() {
+                                match windows_tray::autostart(desired) {
+                                    Ok(()) => self.autostart = desired,
+                                    Err(e) => self.status = format!("Автозапуск: {e}"),
+                                }
+                            }
+                        }
+                        ui.separator();
+                        ui.label(RichText::new("Скорость").size(21.0).strong());
+                        ui.label("Исходящая скорость (на файл)");
+                        ui.selectable_value(&mut self.unlimited, true, "Без ограничений");
+                        ui.selectable_value(&mut self.unlimited, false, "Ограничить скорость");
+                        if self.unlimited {
+                            ui.label(RichText::new("Максимум возможностей вашей сети").weak());
+                        } else {
+                            ui.add(egui::Slider::new(&mut self.limit, 1..=10000).logarithmic(true).suffix(" Мбит/с"));
+                        }
+                        ui.label(RichText::new("Применяется к новым передачам").weak().small());
+                        #[cfg(not(target_os="android"))]
+                        {
+                            ui.separator();ui.label(RichText::new("Хранилище").size(21.0).strong());
+                            ui.label("Папка загрузок");
+                            let folder=self.downloads.root(&self.data.join("received"));
+                            ui.add(egui::Label::new(RichText::new(folder.display().to_string()).small()).wrap());
+                            ui.horizontal_wrapped(|ui|{
+                                if ui.button("Выбрать папку…").clicked(){
+                                    if let Some(path)=rfd::FileDialog::new().set_directory(&folder).pick_folder(){let mut next=self.downloads.clone();next.folder=Some(path);self.change_downloads(next);}
+                                }
+                                if ui.button("Открыть папку").clicked(){if let Err(e)=std::fs::create_dir_all(&folder).and_then(|_|open_folder(&folder)){self.status=format!("Папка загрузок: {e}");}}
+                                if ui.add_enabled(self.downloads.folder.is_some(),egui::Button::new("По умолчанию")).clicked(){let mut next=self.downloads.clone();next.folder=None;self.change_downloads(next);}
+                            });
+                            let mut per=self.downloads.per_device;
+                            if ui.checkbox(&mut per,"Отдельные папки для устройств").changed(){let mut next=self.downloads.clone();next.per_device=per;self.change_downloads(next);}
+                            ui.label(RichText::new("Только для новых передач. Старые файлы остаются на месте.").small().weak());
+                        }
+                        ui.collapsing("О приложении",|ui|{
+                            ui.label(format!("Интерком {}",env!("CARGO_PKG_VERSION")));
+                            ui.label(format!("Файлы: {}", self.downloads.root(&self.data.join("received")).display()));
+                            #[cfg(not(target_os="android"))]
+                            if ui.button("Открыть журнал сети").clicked(){let path=self.data.join("network.log");if !path.exists(){let _=std::fs::write(&path,"");}if let Err(e)=open_media(&path){self.status=e.to_string();}}
+                        });
+                        ui.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
+                    });
                 });
-            if !modal.inner || modal.should_close() { self.settings = false; }
+            if !open{self.settings=false;}
             self.save_settings();
         }
         #[cfg(target_os="android")]
-        if let Some(target)=self.context_target.clone(){
+        if !self.settings { if let Some(target)=self.context_target.clone(){
             let mut open=true;let mut action=None;let mut copy=None;
             egui::Window::new("Действия").open(&mut open).constrain_to(safe).collapsible(false).resizable(false).show(ctx,|ui|{
                 match &target{
@@ -1745,8 +1741,8 @@ impl eframe::App for Easy {
             if !open||action.is_some()||copy.is_some(){self.context_target=None;}
             if let Some(text)=copy{self.copy_local(ctx,&text);}
             if let Some(a)=action{self.confirm_delete=Some(a);}
-        }
-        if let Some(peer)=self.device_icon_target.clone(){
+        }}
+        if !self.settings { if let Some(peer)=self.device_icon_target.clone(){
             let mut open=true;let mut change=None;
             egui::Window::new("Иконка устройства").order(egui::Order::Foreground).interactable(true).open(&mut open).constrain_to(safe).collapsible(false).resizable(false).show(ctx,|ui|{
                 if let Some(c)=self.chats.get(&peer){ui.label(&c.peer.who.name);}
@@ -1760,8 +1756,8 @@ impl eframe::App for Easy {
             });
             if let Some(value)=change{self.set_peer_icon(&peer,value);open=false;}
             if !open{self.device_icon_target=None;}
-        }
-        if let Some(action)=self.confirm_delete.clone(){
+        }}
+        if !self.settings { if let Some(action)=self.confirm_delete.clone(){
             let mut open=true;let mut confirmed=false;let mut cancel=false;
             egui::Window::new("Подтверждение удаления").order(egui::Order::Foreground).interactable(true).open(&mut open).constrain_to(safe).collapsible(false).resizable(false).show(ctx,|ui|{
                 ui.label(match &action{
@@ -1774,8 +1770,8 @@ impl eframe::App for Easy {
             });
             if !open||confirmed||cancel{self.confirm_delete=None;}
             if confirmed{self.delete_local(action);}
-        }
-        if let Some((name, texture)) = &self.preview {
+        }}
+        if !self.settings { if let Some((name, texture)) = &self.preview {
             let mut open = true;
             egui::Window::new(name.clone()).order(egui::Order::Foreground).interactable(true).open(&mut open).constrain_to(safe).show(ctx, |ui| {
                 let max = egui::vec2((safe.width() - 45.0).max(40.0), (safe.height() - 100.0).max(40.0));
@@ -1784,8 +1780,8 @@ impl eframe::App for Easy {
                 ui.image((texture.id(), size * scale));
             });
             if !open { self.preview = None; }
-        }
-        if let Some(o) = self.offers.front() {
+        }}
+        if !self.settings { if let Some(o) = self.offers.front() {
             let mut decision = None;
             egui::Window::new("Входящий файл").order(egui::Order::Foreground).interactable(true).constrain_to(safe).collapsible(false).show(ctx, |ui| {
                 ui.label(format!("{}: {}", o.peer.who.name, o.name));
@@ -1793,7 +1789,7 @@ impl eframe::App for Easy {
                 ui.horizontal(|ui| { if ui.button("Принять").clicked() { decision = Some(true); } if ui.button("Отклонить").clicked() { decision = Some(false); } });
             });
             if let Some(d) = decision { if let Some(o) = self.offers.pop_front() { let _ = o.reply.try_send(d); } }
-        }
+        }}
         #[cfg(target_os="android")]
         {
             // Explicit cross-thread wake: delayed repaint alone can be coalesced by Android.
@@ -2007,5 +2003,75 @@ mod settings_modal_tests {
         frame(vec![Event::PointerButton{pos,button:PointerButton::Primary,pressed:false,modifiers:Modifiers::NONE}]);
         drop(frame);
         assert!(!background_clicked,"click leaked through the settings modal");
+    }
+}
+
+#[cfg(test)]
+mod settings_click_block_tests {
+    use super::*;
+
+    fn draw_frame(
+        ctx:&egui::Context,
+        screen:egui::Rect,
+        window:egui::Rect,
+        events:Vec<egui::Event>,
+        background_clicked:&mut bool,
+        setting_clicked:&mut bool,
+        setting_rect:&mut Option<egui::Rect>,
+    ){
+        let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                disable_background_when_settings_open(ui,true);
+                let response=ui.interact(ui.max_rect(),egui::Id::new("background-message-hit-area"),egui::Sense::click());
+                if response.clicked(){*background_clicked=true;}
+            });
+            egui::Window::new("Настройки").id(egui::Id::new("test-settings-window"))
+                .fixed_rect(window).collapsible(false).resizable(false)
+                .show(ctx,|ui|{
+                    let response=ui.button("Параметр настройки");
+                    *setting_rect=Some(response.rect);
+                    if response.clicked(){*setting_clicked=true;}
+                    ui.add_space(260.0);
+                });
+        });
+    }
+
+    fn click(
+        ctx:&egui::Context,
+        screen:egui::Rect,
+        window:egui::Rect,
+        point:egui::Pos2,
+        background_clicked:&mut bool,
+        setting_clicked:&mut bool,
+        setting_rect:&mut Option<egui::Rect>,
+    ){
+        draw_frame(ctx,screen,window,vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE},
+        ],background_clicked,setting_clicked,setting_rect);
+        draw_frame(ctx,screen,window,vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE},
+        ],background_clicked,setting_clicked,setting_rect);
+    }
+
+    #[test]
+    fn click_inside_blank_settings_area_never_selects_message_behind_it(){
+        let ctx=egui::Context::default();
+        let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(900.0,700.0));
+        let window=egui::Rect::from_min_size(egui::pos2(180.0,70.0),egui::vec2(440.0,560.0));
+        let mut background_clicked=false;
+        let mut setting_clicked=false;
+        let mut setting_rect=None;
+
+        draw_frame(&ctx,screen,window,vec![],&mut background_clicked,&mut setting_clicked,&mut setting_rect);
+        let blank=egui::pos2(window.center().x,window.bottom()-70.0);
+        click(&ctx,screen,window,blank,&mut background_clicked,&mut setting_clicked,&mut setting_rect);
+        assert!(!background_clicked,"click in blank settings area reached the chat behind it");
+
+        let control=setting_rect.expect("settings control was rendered").center();
+        click(&ctx,screen,window,control,&mut background_clicked,&mut setting_clicked,&mut setting_rect);
+        assert!(setting_clicked,"settings control did not receive the click");
+        assert!(!background_clicked,"settings control click reached the chat behind it");
     }
 }
