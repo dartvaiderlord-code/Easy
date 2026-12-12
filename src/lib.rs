@@ -507,7 +507,7 @@ impl Easy {
         #[cfg(not(target_os="android"))]
         {
             let files: Vec<_>=ui.ctx().input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect());
-            if !files.is_empty() {self.send_files(&key,files);}
+            if !self.settings&&!files.is_empty() {self.send_files(&key,files);}
         }
         let mut send = false;
         ui.horizontal(|ui| {
@@ -519,7 +519,7 @@ impl Easy {
             }
             let width = (ui.available_width()-62.0).max(40.0);
             let input = field!(self,ui,group_draft,"Сообщение группе",width,40.0,native_input::Target::GroupDraft(key.clone()));
-            send = chat_ui::icon(ui,"send",true).clicked() || (input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)));
+            send = !self.settings&&(chat_ui::icon(ui,"send",true).clicked() || (input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter))));
         });
         if send {
             if let Some(sender) = own {
@@ -916,7 +916,7 @@ impl Easy {
             if let Some(peer)=send_to.take(){if let Some(paths)=rfd::FileDialog::new().pick_files(){send=Some((peer,paths));}}
             if field!(self,ui,gallery_search,"Поиск файлов",ui.available_width(),28.0,native_input::Target::GallerySearch).changed(){self.gallery_page=0;}
             let dropped:Vec<_>=ctx.input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect());
-            if !dropped.is_empty(){if let Some(peer)=scope.clone(){send=Some((peer,dropped));}else{self.status="Выберите устройство для отправки файлов".into();}}
+            if !self.settings&&!dropped.is_empty(){if let Some(peer)=scope.clone(){send=Some((peer,dropped));}else{self.status="Выберите устройство для отправки файлов".into();}}
         }
         {
             #[cfg(target_os="android")]
