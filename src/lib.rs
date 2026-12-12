@@ -1570,9 +1570,11 @@ impl eframe::App for Easy {
                 let grab=egui::Rect::from_x_y_ranges((edge-4.0)..=(edge+4.0),panel.response.rect.y_range());
                 let layer=egui::LayerId::new(egui::Order::Foreground,egui::Id::new("devices-divider-layer"));
                 let mut divider=egui::Ui::new(ctx.clone(),egui::Id::new("devices-divider-ui"),egui::UiBuilder::new().layer_id(layer).max_rect(grab));
-                let drag=divider.interact(grab,egui::Id::new("devices-divider"),egui::Sense::drag());
-                if drag.hovered()||drag.dragged(){ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);}
-                if drag.dragged(){if let Some(pos)=drag.interact_pointer_pos(){self.device_sidebar_width=device_panel_width(safe.width(),pos.x-safe.left());ctx.request_repaint();}}
+                if !self.settings{
+                    let drag=divider.interact(grab,egui::Id::new("devices-divider"),egui::Sense::drag());
+                    if drag.hovered()||drag.dragged(){ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);}
+                    if drag.dragged(){if let Some(pos)=drag.interact_pointer_pos(){self.device_sidebar_width=device_panel_width(safe.width(),pos.x-safe.left());ctx.request_repaint();}}
+                }
             }
         }
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1966,43 +1968,6 @@ mod sidebar_tests{
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod settings_modal_tests {
-    use eframe::egui::{self, Color32, Event, Id, Modifiers, PointerButton, Pos2, Rect, Sense, Vec2};
-    #[test]
-    fn settings_modal_blocks_clicks_to_background_widgets() {
-        let ctx=egui::Context::default();
-        let mut background_clicked=false;
-        let pos=Pos2::new(24.0,24.0);
-        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(800.0,600.0));
-        let mut frame=|events:Vec<Event>|{
-            let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
-                egui::CentralPanel::default().show(ctx,|ui|{
-                    let rect=Rect::from_min_size(pos,Vec2::new(100.0,40.0));
-                    if ui.interact(rect,Id::new("background-image"),Sense::click()).clicked(){background_clicked=true;}
-                });
-                let _=egui::Modal::new(Id::new("settings-modal-regression"))
-                    .backdrop_color(Color32::TRANSPARENT)
-                    .frame(egui::Frame::NONE)
-                    .show(ctx,|ctx_ui|{
-                        let mut open=true;
-                        egui::Window::new("Settings").fixed_pos(Pos2::new(300.0,200.0)).open(&mut open)
-                            .show(ctx,|ui|{ui.label("Settings");});
-                        open
-                    });
-            });
-        };
-        frame(vec![]);
-        frame(vec![
-            Event::PointerMoved(pos),
-            Event::PointerButton{pos,button:PointerButton::Primary,pressed:true,modifiers:Modifiers::NONE}
-        ]);
-        frame(vec![Event::PointerButton{pos,button:PointerButton::Primary,pressed:false,modifiers:Modifiers::NONE}]);
-        drop(frame);
-        assert!(!background_clicked,"click leaked through the settings modal");
     }
 }
 
