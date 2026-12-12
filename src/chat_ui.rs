@@ -10,7 +10,7 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let p=ui.painter();
     let dark=ui.visuals().dark_mode;
     let bg=if name=="send" {send_fill(dark)} else if response.hovered(){if dark{Color32::from_rgb(77,111,72)}else{Color32::from_rgb(220,235,207)}}else{Color32::from_rgb(65,91,57)};
-    if name=="send"{p.rect_filled(rect.shrink(2.0),12.0,bg);}else if response.hovered()||response.is_pointer_button_down_on(){p.rect_filled(rect.shrink(3.0),10.0,bg);}
+    if name=="send"{p.rect_filled(rect.shrink(2.0),12.0,bg);}else if !cfg!(target_os="android"){p.circle_filled(rect.center(),18.0,bg);}else if response.hovered()||response.is_pointer_button_down_on(){p.rect_filled(rect.shrink(3.0),10.0,bg);}
     let color=if name=="send" {outgoing_ink(dark)} else {Color32::from_rgb(239,242,235)};
     let c=rect.center();
     let at=|x:f32,y:f32| c+Vec2::new(x,y);
