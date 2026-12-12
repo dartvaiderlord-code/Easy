@@ -1,4 +1,4 @@
-# Easy — LAN messenger 0.3.0 alpha
+# Интерком — локальный мессенджер 1.0
 
 Rust-приложение Windows и Android ARM64, без центрального сервера, аккаунтов или телеметрии.
 
@@ -91,3 +91,8 @@ Tap messages or file cards to select multiple items. The action toolbar replaces
 
 ## 1.0.0 — Дружок
 The public-facing name and icon changed. Internal package, protocol and storage identifiers remain Easy for compatibility. See RELEASE_NOTES.md. Stable release publishing requires passing Android and Windows jobs and the configured persistent Android signing key.
+
+
+## Каноническая версия
+
+Каноническая база — исходный код тега `v1.0.9`. Все версии `1.0.10`–`1.0.14` объявлены неканоническими и не входят в эту линию. Интерком 1.0 содержит только исправление модального окна настроек, новое название и новую иконку. Внутренний Android application ID и папка данных сохранены для совместимости с данными 1.0.9.

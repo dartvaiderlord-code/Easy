@@ -1,6 +1,6 @@
 [package]
 name = "easy"
-version = "1.0.9"
+version = "1.0.0"
 edition = "2021"
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -29,13 +29,14 @@ eframe = { version = "=0.31.1", default-features = false, features = ["android-n
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 [package.metadata.android]
 package = "org.easy.lan"
-apk_name = "Easy"
+apk_name = "Intercom"
 build_targets = ["aarch64-linux-android"]
 [package.metadata.android.sdk]
 min_sdk_version = 23
 target_sdk_version = 34
 [package.metadata.android.application]
-label = "Дружок"
+label = "Интерком"
+icon = "@drawable/druzhok"
 has_code = true
 extract_native_libs = true
 [package.metadata.android.application.activity]

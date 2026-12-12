@@ -1544,7 +1544,7 @@ impl eframe::App for Easy {
             egui::TopBottomPanel::top("top").show_separator_line(false).show(ctx,|ui|{
                 ui.horizontal(|ui|{
                     if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
-                    ui.heading(RichText::new("Дружок").color(accent(self.dark)).size(25.0).strong());
+                    ui.heading(RichText::new("Интерком").color(accent(self.dark)).size(25.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         if chat_ui::icon(ui,"settings",true).on_hover_text("Настройки").clicked(){self.settings=!self.settings;}
                         if !self.gallery&&chat_ui::icon(ui,"folder",true).on_hover_text("Все файлы").clicked(){self.open_gallery(None,true);}
@@ -1618,14 +1618,17 @@ impl eframe::App for Easy {
             }
         }
         if self.settings {
-            egui::Area::new(egui::Id::new("settings-input-shield"))
-                .order(egui::Order::Middle).fixed_pos(safe.min).movable(false).interactable(true)
-                .show(ctx,|ui|{ui.allocate_exact_size(safe.size(),egui::Sense::click_and_drag());});
-            let mut open = true;
-            egui::Window::new("Настройки").order(egui::Order::Foreground).interactable(true).constrain_to(safe).open(&mut open).collapsible(false)
-                .resizable(true).default_width((safe.width()-32.0).clamp(240.0,440.0))
-                .show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height((safe.height()-90.0).max(60.0)).show(ui, |ui| {
+            // A real egui modal layer blocks pointer input to every widget behind the
+            // settings window. The transparent backdrop keeps the 1.0.9 appearance.
+            let modal = egui::Modal::new(egui::Id::new("settings-modal"))
+                .backdrop_color(Color32::TRANSPARENT)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |_modal_ui| {
+                    let mut open = true;
+                    egui::Window::new("Настройки").order(egui::Order::Foreground).interactable(true).constrain_to(safe).open(&mut open).collapsible(false)
+                        .resizable(true).default_width((safe.width()-32.0).clamp(240.0,440.0))
+                        .show(ctx, |ui| {
+                            egui::ScrollArea::vertical().max_height((safe.height()-90.0).max(60.0)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y=15.0;
                 ui.spacing_mut().interact_size.y=34.0;
                 ui.spacing_mut().button_padding=egui::vec2(12.0,8.0);
@@ -1704,15 +1707,17 @@ impl eframe::App for Easy {
                     ui.label(RichText::new("Только для новых передач. Старые файлы остаются на месте.").small().weak());
                 }
                 ui.collapsing("О приложении",|ui|{
-                    ui.label(format!("Дружок {}",env!("CARGO_PKG_VERSION")));
+                    ui.label(format!("Интерком {}",env!("CARGO_PKG_VERSION")));
                     ui.label(format!("Файлы: {}", self.downloads.root(&self.data.join("received")).display()));
                     #[cfg(not(target_os="android"))]
                     if ui.button("Открыть журнал сети").clicked(){let path=self.data.join("network.log");if !path.exists(){let _=std::fs::write(&path,"");}if let Err(e)=open_media(&path){self.status=e.to_string();}}
                 });
                 ui.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
+                            });
+                        });
+                    open
                 });
-            });
-            self.settings = open;
+            if !modal.inner || modal.should_close() { self.settings = false; }
             self.save_settings();
         }
         #[cfg(target_os="android")]
@@ -1887,10 +1892,10 @@ fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
 pub fn desktop() -> eframe::Result<()> {
     let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Easy");
     #[cfg(target_os="windows")]
-    let _instance=match windows_tray::single_instance(&base){Ok(Some(lock))=>lock,Ok(None)=>return Ok(()),Err(e)=>{windows_tray::startup_error(&format!("Не удалось запустить Дружок: {e}"));return Ok(());}};
+    let _instance=match windows_tray::single_instance(&base){Ok(Some(lock))=>lock,Ok(None)=>return Ok(()),Err(e)=>{windows_tray::startup_error(&format!("Не удалось запустить Интерком: {e}"));return Ok(());}};
     let mut viewport=egui::ViewportBuilder::default().with_inner_size([960.0,650.0]).with_min_inner_size([350.0,450.0]);
     if let Some(im)=brand::image(){let (width,height)=im.dimensions();viewport=viewport.with_icon(egui::IconData{rgba:im.into_raw(),width,height});}
-    eframe::run_native("Дружок", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(Easy::new(cc, base)))))
+    eframe::run_native("Интерком", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(Easy::new(cc, base)))))
 }
 #[cfg(target_os="android")]
 fn android_repaint_timer(ctx:egui::Context)->std::sync::mpsc::SyncSender<Instant>{
@@ -1965,5 +1970,41 @@ mod sidebar_tests{
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod settings_modal_tests {
+    use eframe::egui::{self, Color32, Event, Id, Modifiers, PointerButton, Pos2, Rect, Sense, Vec2};
+    #[test]
+    fn settings_modal_blocks_clicks_to_background_widgets() {
+        let ctx=egui::Context::default();
+        let mut background_clicked=false;
+        let pos=Pos2::new(24.0,24.0);
+        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(800.0,600.0));
+        let mut frame=|events:Vec<Event>|{
+            let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    let rect=Rect::from_min_size(pos,Vec2::new(100.0,40.0));
+                    if ui.interact(rect,Id::new("background-image"),Sense::click()).clicked(){background_clicked=true;}
+                });
+                let _=egui::Modal::new(Id::new("settings-modal-regression"))
+                    .backdrop_color(Color32::TRANSPARENT)
+                    .frame(egui::Frame::NONE)
+                    .show(ctx,|ctx_ui|{
+                        let mut open=true;
+                        egui::Window::new("Settings").fixed_pos(Pos2::new(300.0,200.0)).open(&mut open)
+                            .show(ctx,|ui|{ui.label("Settings");});
+                        open
+                    });
+            });
+        };
+        frame(vec![]);
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton{pos,button:PointerButton::Primary,pressed:true,modifiers:Modifiers::NONE}
+        ]);
+        frame(vec![Event::PointerButton{pos,button:PointerButton::Primary,pressed:false,modifiers:Modifiers::NONE}]);
+        assert!(!background_clicked,"click leaked through the settings modal");
     }
 }

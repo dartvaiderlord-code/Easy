@@ -147,7 +147,7 @@ public final class EasyActivity extends Activity {
         });
     }
     private View brandLogo(){
-        ImageView mark=new ImageView(this);int id=getResources().getIdentifier("druzhok","drawable",getPackageName());if(id!=0)mark.setImageResource(id);mark.setScaleType(ImageView.ScaleType.FIT_CENTER);mark.setContentDescription("Дружок");return mark;
+        ImageView mark=new ImageView(this);int id=getResources().getIdentifier("druzhok","drawable",getPackageName());if(id!=0)mark.setImageResource(id);mark.setScaleType(ImageView.ScaleType.FIT_CENTER);mark.setContentDescription("Интерком");return mark;
     }
     private int bg(){return composerDark?0xff272a28:0xfff8f7f3;}
     private int surface(){return composerDark?0xff3d453e:0xffeee9dd;}
@@ -219,7 +219,7 @@ public final class EasyActivity extends Activity {
     private void closeComposer(){
         View focus=getCurrentFocus();if(focus!=null){android.view.inputmethod.InputMethodManager imm=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);imm.hideSoftInputFromWindow(focus.getWindowToken(),0);focus.clearFocus();}
     }
-    public void easyCopyText(String text){runOnUiThread(()->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("Дружок",text));});}
+    public void easyCopyText(String text){runOnUiThread(()->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("Интерком",text));});}
     private String pickKey(JSONObject row){return row.optString("peer")+":"+row.optInt("index")+":"+row.optString("stamp");}
     private final class PickBox extends LinearLayout{
         final JSONObject item;final int baseColor;final int radius;boolean painted=false,lastPicked=false;
@@ -334,7 +334,7 @@ public final class EasyActivity extends Activity {
         }
         else if("home".equals(screen)){
             header.addView(brandLogo(),new LinearLayout.LayoutParams(dp(38),dp(38)));
-            title=heading("Дружок");title.setTextColor(accent());title.setPadding(dp(9),0,0,0);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+            title=heading("Интерком");title.setTextColor(accent());title.setPadding(dp(9),0,0,0);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
             addIcon(header,"search","Поиск",()->searchDialog());addIcon(header,"folder","Файлы",()->action("gallery","value",true));addIcon(header,"settings","Настройки",()->{localSettings=true;buildScreen();});
         }else{
             addIcon(header,"back","Назад",()->{rememberDraft();closeComposer();action("back");});
@@ -397,7 +397,7 @@ public final class EasyActivity extends Activity {
         EditText limit=new EditText(this);limit.setTextColor(fg());limit.setTextSize(18);limit.setPadding(dp(14),dp(8),dp(14),dp(8));limit.setBackground(rounded(surface(),12));limit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);limit.setText(String.valueOf(state.optInt("limit",100)));limit.setEnabled(!unlimited.isChecked());settingsAdd(content,limit,dp(54));
         unlimited.setOnCheckedChangeListener((v,on)->{limit.setEnabled(!on);action("settings","unlimited",on);});
         Button apply=settingsButton();apply.setText("Скорость, Мбит/с — сохранить");apply.setOnClickListener(v->{try{action("settings","limit",Math.max(1,Math.min(10000,Integer.parseInt(limit.getText().toString()))));}catch(Exception e){toast("Введите число от 1 до 10000");}});settingsAdd(content,apply,dp(54));
-        TextView about=label("Дружок "+state.optString("version")+" · локальная сеть, трафик не зашифрован",14,muted());about.setPadding(0,dp(20),0,0);settingsAdd(content,about,-2);
+        TextView about=label("Интерком "+state.optString("version")+" · локальная сеть, трафик не зашифрован",14,muted());about.setPadding(0,dp(20),0,0);settingsAdd(content,about,-2);
     }
     private void buildComposer(){
         LinearLayout box=column();box.setBackgroundColor(bg());root.addView(box,new LinearLayout.LayoutParams(-1,-2));

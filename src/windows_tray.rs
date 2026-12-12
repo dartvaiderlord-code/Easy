@@ -38,12 +38,12 @@ impl Drop for Tray{fn drop(&mut self){self.commands.stopped.store(true,Ordering:
 impl Tray {
     pub fn new(ctx: &egui::Context, hwnd:isize, data:&std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
         let menu = Menu::new();
-        let open = MenuItem::new("Открыть Дружок", true, None);
+        let open = MenuItem::new("Открыть Интерком", true, None);
         let quit = MenuItem::new("Выйти", true, None);
         menu.append(&open)?;
         menu.append(&quit)?;
         let rgba=crate::brand::image().map(|im|image::imageops::resize(&im,32,32,image::imageops::FilterType::Lanczos3).into_raw()).unwrap_or_else(||vec![0;32*32*4]);
-        let icon = TrayIconBuilder::new().with_tooltip("Дружок · локальная сеть")
+        let icon = TrayIconBuilder::new().with_tooltip("Интерком · локальная сеть")
             .with_icon(Icon::from_rgba(rgba, 32, 32)?).with_menu(Box::new(menu))
             .with_menu_on_left_click(false).build()?;
         let commands=Arc::new(Commands::default());
@@ -72,7 +72,7 @@ impl Tray {
             let mut registered=false;
             while let Ok((sender,body))=rx.recv(){
                 if !registered{registered=register_notifications().is_ok();}
-                if registered{if let Err(e)=tauri_winrt_notification::Toast::new("Easy.Local").title(&sender).text1(&body).show(){eprintln!("Дружок notifications: {e}");}}
+                if registered{if let Err(e)=tauri_winrt_notification::Toast::new("Easy.Local").title(&sender).text1(&body).show(){eprintln!("Интерком notifications: {e}");}}
             }
         });
         Ok(Self { _icon: icon, _open:open, _quit:quit, commands, notifications })
@@ -100,7 +100,7 @@ fn register_notifications()->std::io::Result<()>{
     std::fs::create_dir_all(&icon_dir)?;
     let icon=icon_dir.join("notification-icon.png");
     if let Some(image)=crate::brand::image(){image.save(&icon).map_err(std::io::Error::other)?;}
-    for (name,value) in [("DisplayName","Дружок".to_owned()),("IconUri",icon.to_string_lossy().into_owned())]{
+    for (name,value) in [("DisplayName","Интерком".to_owned()),("IconUri",icon.to_string_lossy().into_owned())]{
         let result=std::process::Command::new("reg.exe").args(["add",key,"/v",name,"/t","REG_SZ","/d",&value,"/f"]).creation_flags(0x08000000).output()?;
         if !result.status.success(){return Err(std::io::Error::other(String::from_utf8_lossy(&result.stderr).into_owned()));}
     }
@@ -123,7 +123,7 @@ pub fn startup_error(text:&str){
     #[link(name="user32")]
     extern "system"{fn MessageBoxW(hwnd:isize,text:*const u16,caption:*const u16,flags:u32)->i32;}
     let body:Vec<u16>=text.encode_utf16().chain(Some(0)).collect();
-    let title:Vec<u16>="Дружок".encode_utf16().chain(Some(0)).collect();
+    let title:Vec<u16>="Интерком".encode_utf16().chain(Some(0)).collect();
     unsafe{MessageBoxW(0,body.as_ptr(),title.as_ptr(),0x10);}
 }
 

@@ -18,8 +18,8 @@ public final class EasyService extends Service {
     public static void channels(Context context){
         NotificationManager nm=context.getSystemService(NotificationManager.class);
         if(Build.VERSION.SDK_INT>=26&&nm!=null){
-            nm.createNotificationChannel(new NotificationChannel(RUN,"Фоновый приём · Дружок",NotificationManager.IMPORTANCE_LOW));
-            nm.createNotificationChannel(new NotificationChannel(MSG,"Сообщения и файлы · Дружок",NotificationManager.IMPORTANCE_HIGH));
+            nm.createNotificationChannel(new NotificationChannel(RUN,"Фоновый приём · Интерком",NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(MSG,"Сообщения и файлы · Интерком",NotificationManager.IMPORTANCE_HIGH));
         }
     }
     private static Notification.Builder builder(Context c,String channel){return Build.VERSION.SDK_INT>=26?new Notification.Builder(c,channel):new Notification.Builder(c);}
@@ -73,7 +73,7 @@ public final class EasyService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(running)return START_NOT_STICKY;
         Notification n=builder(this,RUN).setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Дружок").setContentText("Локальная сеть · фоновый приём").setContentIntent(open(this,"")).setOngoing(true).build();
+            .setContentTitle("Интерком").setContentText("Локальная сеть · фоновый приём").setContentIntent(open(this,"")).setOngoing(true).build();
         startForeground(81,n);
         PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
         wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Easy:receive");wake.acquire(60*60*1000L);
