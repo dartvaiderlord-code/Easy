@@ -1566,7 +1566,7 @@ impl Easy {
                 #[cfg(not(target_os="android"))]
                 if ui.button("Открыть журнал сети").clicked(){let path=self.data.join("network.log");if !path.exists(){let _=std::fs::write(&path,"");}if let Err(e)=open_media(&path){self.status=e.to_string();}}
             });
-            ui.label(RichText::new("Предварительная версия: трафик не зашифрован.").color(palette(self.dark).muted).small());
+            ui.label(RichText::new("Трафик не зашифрован. Используйте приложение только в доверенной сети.").color(palette(self.dark).muted).small());
         });
     }
 }
