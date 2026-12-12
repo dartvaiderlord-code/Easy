@@ -2005,6 +2005,7 @@ mod settings_modal_tests {
             Event::PointerButton{pos,button:PointerButton::Primary,pressed:true,modifiers:Modifiers::NONE}
         ]);
         frame(vec![Event::PointerButton{pos,button:PointerButton::Primary,pressed:false,modifiers:Modifiers::NONE}]);
+        drop(frame);
         assert!(!background_clicked,"click leaked through the settings modal");
     }
 }
