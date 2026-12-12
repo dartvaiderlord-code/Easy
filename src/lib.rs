@@ -1641,12 +1641,31 @@ impl eframe::App for Easy {
                 .show(ctx,|ui|{
                     ui.set_min_width(dialog_width);
                     ui.set_max_width(dialog_width);
-                    ui.horizontal(|ui|{
-                        ui.heading("Настройки");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                            if ui.button("×").clicked(){close_settings=true;}
-                        });
-                    });
+                    let header_width=ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(header_width,40.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |header|{
+                            let rect=header.max_rect();
+                            let title_color=header.visuals().text_color();
+                            let close_color=header.visuals().weak_text_color();
+                            header.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Настройки",
+                                egui::FontId::proportional(18.0),
+                                title_color,
+                            );
+                            let close_rect=egui::Rect::from_center_size(
+                                egui::pos2(rect.right()-18.0,rect.center().y),
+                                egui::vec2(30.0,30.0),
+                            );
+                            if header.put(
+                                close_rect,
+                                egui::Button::new(RichText::new("×").size(20.0).color(close_color)).frame(false),
+                            ).clicked(){close_settings=true;}
+                        },
+                    );
                     ui.separator();
                     self.settings_contents(ui,ctx,(safe.height()-90.0).max(60.0));
                 });
