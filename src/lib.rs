@@ -1460,8 +1460,6 @@ impl Easy {
             }
         });
     }
-}
-impl eframe::App for Easy {
     fn settings_contents(&mut self, ui:&mut egui::Ui, ctx:&egui::Context, max_height:f32) {
         egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y=15.0;
@@ -1550,6 +1548,8 @@ impl eframe::App for Easy {
             ui.label(RichText::new("Предварительная версия: трафик не зашифрован.").weak().small());
         });
     }
+}
+impl eframe::App for Easy {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll(ctx);
         #[cfg(target_os = "windows")]
