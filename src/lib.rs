@@ -995,13 +995,13 @@ impl Easy {
                                 if picked{ui.painter().rect_stroke(card.response.rect.shrink(1.0),13.0,egui::Stroke::new(2.0,accent(self.dark)),egui::StrokeKind::Inside);}
                                 let hit=card.response.rect.intersect(ui.clip_rect());
                                 let click=ui.interact(hit,egui::Id::new(("file-card",path)),egui::Sense::click());
-                                let hold=if self.open_on_click{chat_ui::hold(ui,click.id.with("hold"),hit)}else{chat_ui::Hold::None};
+                                let hold=if self.open_on_click&&!self.settings{chat_ui::hold(ui,click.id.with("hold"),hit)}else{chat_ui::Hold::None};
                                 if hold==chat_ui::Hold::Start{self.file_select_mode=true;self.file_picks.insert(path.clone());}if hold!=chat_ui::Hold::None{clicked_file=true;}
-                                if click.clicked()&&hold==chat_ui::Hold::None{clicked_file=true;if !self.open_on_click||self.file_select_mode{if !(click.double_clicked()&&!self.open_on_click)&&!self.file_picks.remove(path){self.file_picks.insert(path.clone());}}}
-                                if click.secondary_clicked(){clicked_file=true;if !self.file_picks.contains(path){self.file_picks.clear();self.file_select_mode=false;self.file_picks.insert(path.clone());}self.file_select_mode=true;}
+                                if !self.settings&&click.clicked()&&hold==chat_ui::Hold::None{clicked_file=true;if !self.open_on_click||self.file_select_mode{if !(click.double_clicked()&&!self.open_on_click)&&!self.file_picks.remove(path){self.file_picks.insert(path.clone());}}}
+                                if !self.settings&&click.secondary_clicked(){clicked_file=true;if !self.file_picks.contains(path){self.file_picks.clear();self.file_select_mode=false;self.file_picks.insert(path.clone());}self.file_select_mode=true;}
                                 let selected=if self.file_picks.contains(path){self.file_picks.iter().cloned().collect::<Vec<_>>()}else{vec![path.clone()]};
                                 let open_action=if *kind==Kind::Photo{0}else if matches!(kind,Kind::Audio|Kind::Video){1}else{4};
-                                if hold==chat_ui::Hold::None&&if self.open_on_click{click.clicked()&&!self.file_select_mode}else{click.double_clicked()}{action=Some((name.clone(),path.clone(),open_action));}
+                                if !self.settings&&hold==chat_ui::Hold::None&&if self.open_on_click{click.clicked()&&!self.file_select_mode}else{click.double_clicked()}{action=Some((name.clone(),path.clone(),open_action));}
                                 click.context_menu(|ui|{
                                     if selected.len()==1{
                                         if ui.button("Открыть").clicked(){action=Some((name.clone(),path.clone(),open_action));ui.close_menu();}
@@ -1020,7 +1020,7 @@ impl Easy {
                 if rows.is_empty(){ui.label("Нет файлов");}
             });
             if let Some(action)=delete_files{self.confirm_delete=Some(action);self.file_picks.clear();self.file_select_mode=false;}
-            if !clicked_file&&ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary)&&i.pointer.interact_pos().is_some_and(|p|shown.inner_rect.contains(p))){self.file_picks.clear();self.file_select_mode=false;}
+            if !self.settings&&!clicked_file&&ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary)&&i.pointer.interact_pos().is_some_and(|p|shown.inner_rect.contains(p))){self.file_picks.clear();self.file_select_mode=false;}
         }
         if let Some((peer,paths))=send{self.send_files(&peer,paths);}
         if let Some((name,path,what)) = action {
@@ -1309,11 +1309,11 @@ impl Easy {
                         #[cfg(not(target_os="android"))]
                         {
                             let child=text_response.as_ref().or(card.inner.2.as_ref());
-                            let hold=if self.open_on_click{chat_ui::hold(ui,click.id.with("hold"),bubble_rect)}else{chat_ui::Hold::None};
+                            let hold=if self.open_on_click&&!self.settings{chat_ui::hold(ui,click.id.with("hold"),bubble_rect)}else{chat_ui::Hold::None};
                             let target=child.filter(|r|r.secondary_clicked()||r.context_menu_opened()).unwrap_or(&click);
                             let right=target.secondary_clicked();
                             if right{clicked_message=true;if !self.message_picks.contains(&pick){self.message_picks.clear();self.message_select_mode=false;self.message_picks.insert(pick.clone());}self.message_select_mode=true;}
-                            let tapped=!ui.input(|i|i.pointer.is_decidedly_dragging())&&(click.clicked()||child.is_some_and(|r|r.clicked())||ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary)&&i.pointer.interact_pos().is_some_and(|p|bubble_rect.contains(p))));
+                            let tapped=!self.settings&&!ui.input(|i|i.pointer.is_decidedly_dragging())&&(click.clicked()||child.is_some_and(|r|r.clicked())||ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary)&&i.pointer.interact_pos().is_some_and(|p|bubble_rect.contains(p))));
                             let double=click.double_clicked()||child.is_some_and(|r|r.double_clicked());
                             if hold==chat_ui::Hold::Start{self.message_select_mode=true;self.message_picks.insert(pick.clone());clicked_message=true;}
                             if hold!=chat_ui::Hold::None{clicked_message=true;}
@@ -1340,7 +1340,7 @@ impl Easy {
                             });
                         }
                         #[cfg(target_os="android")]
-                        if click.secondary_clicked()||card.inner.1{
+                        if !self.settings&&(click.secondary_clicked()||card.inner.1){
                             #[cfg(target_os="android")]
                             if let (Content::Text(text),Some((galley,origin)))=(&message.content,&text_layout){
                                 let pos=ui.input(|i|i.pointer.interact_pos()).unwrap_or(*origin);
@@ -1350,7 +1350,7 @@ impl Easy {
                             else{self.context_target=Some(ContextTarget::Message(id.clone(),index));}
                             #[cfg(not(target_os="android"))]
                             {self.context_target=Some(ContextTarget::Message(id.clone(),index));}
-                        }else if click.clicked()||card.inner.0{
+                        }else if !self.settings&&(click.clicked()||card.inner.0){
                             if let Content::File{name,path,..}=&message.content{
                                 let kind=Kind::from_name(name);
                                 if message.file_error.is_some(){retry_file=message.id.clone();}
@@ -1389,7 +1389,7 @@ impl Easy {
             }
         }
         #[cfg(not(target_os="android"))]
-        if !clicked_message&&ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary)&&i.pointer.interact_pos().is_some_and(|p|shown.inner_rect.contains(p))){self.message_picks.clear();self.message_select_mode=false;}
+        if !self.settings&&!clicked_message&&ui.input(|i|i.pointer.button_clicked(egui::PointerButton::Primary)&&i.pointer.interact_pos().is_some_and(|p|shown.inner_rect.contains(p))){self.message_picks.clear();self.message_select_mode=false;}
         #[cfg(target_os="android")]
         {
             if let Some(s)=&mut selection{
@@ -1454,8 +1454,8 @@ impl Easy {
             #[cfg(target_os="windows")]
             let mic=chat_ui::icon(ui,"mic",self.net.is_some()).on_hover_text(if connected{"Голосовое сообщение"}else{"Голосовое сообщение · отправится при подключении"});
             if mic.clicked(){self.voice(id.clone());}
-            let enter=input.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
-            if (chat_ui::icon(ui,"send",true).clicked()||enter)&&!self.draft.trim().is_empty(){
+            let enter=!self.settings&&input.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
+            if !self.settings&&(chat_ui::icon(ui,"send",true).clicked()||enter)&&!self.draft.trim().is_empty(){
                 let text=std::mem::take(&mut self.draft);self.queue_text(&id,text);
             }
         });
