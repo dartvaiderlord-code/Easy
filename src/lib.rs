@@ -873,9 +873,21 @@ impl Easy {
     }
     #[cfg(not(target_os="android"))]
     fn settings_page(&mut self, ui:&mut egui::Ui, ctx:&egui::Context) {
-        let height=ui.available_height();
         let width=ui.available_width();
         ui.spacing_mut().item_spacing=egui::vec2(10.0,8.0);
+        // Keep the regular app toolbar and its actions; do not draw a separate
+        // floating/settings title bar or a divider underneath it.
+        ui.horizontal(|ui|{
+            if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
+            ui.heading(RichText::new("Дружок").color(accent(self.dark)).size(25.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                if chat_ui::icon(ui,"settings",true).on_hover_text("Закрыть настройки").clicked(){self.settings=false;}
+                if chat_ui::icon(ui,"folder",true).on_hover_text("Все файлы").clicked(){self.settings=false;self.open_gallery(None,true);}
+                if chat_ui::icon(ui,"search",true).on_hover_text("Поиск устройств").clicked(){self.settings=false;self.search_open=true;}
+            });
+        });
+        let height=(ui.available_height()-4.0).max(1.0);
+        ui.add_space(2.0);
         ui.horizontal(|ui|{
             let nav_width=180.0_f32.min((width*0.30).max(145.0));
             ui.allocate_ui_with_layout(
@@ -1691,19 +1703,7 @@ impl eframe::App for Easy {
             safe.max.y-=bottom;
         }
         let narrow = safe.width() < 620.0;
-        if self.settings && !cfg!(target_os="android") {
-            egui::TopBottomPanel::top("top").show_separator_line(false).show(ctx,|ui|{
-                ui.horizontal(|ui|{
-                    if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
-                    ui.heading(RichText::new("Дружок").color(accent(self.dark)).size(25.0).strong());
-                    ui.separator();
-                    ui.heading("Настройки");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        if chat_ui::icon(ui,"back",true).on_hover_text("Назад").clicked(){self.settings=false;}
-                    });
-                });
-            });
-        } else if !narrow||self.selected.is_none(){
+        if !self.settings && (!narrow||self.selected.is_none()){
             egui::TopBottomPanel::top("top").show_separator_line(false).show(ctx,|ui|{
                 ui.horizontal(|ui|{
                     if let Some(t)=&self.logo{ui.image((t.id(),egui::vec2(34.0,34.0)));}
