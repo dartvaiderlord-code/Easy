@@ -1,17 +1,17 @@
 use eframe::egui::{self, Color32, Pos2, Stroke, Vec2};
 use std::{collections::{HashMap,VecDeque},path::{Path,PathBuf},sync::mpsc};
 use crate::media::{self,Kind};
-pub fn outgoing(dark:bool)->Color32 {if dark {Color32::from_rgb(48,86,57)} else {Color32::from_rgb(215,239,174)}}
-pub fn outgoing_ink(dark:bool)->Color32 {if dark {Color32::from_rgb(239,249,238)} else {Color32::from_rgb(36,54,24)}}
-pub fn send_fill(dark:bool)->Color32 {if dark {Color32::from_rgb(59,112,65)} else {Color32::from_rgb(194,229,129)}}
+use crate::palette::palette;
 pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
     let (rect,response)=ui.allocate_exact_size(Vec2::new(42.0,40.0),if enabled {egui::Sense::click()} else {egui::Sense::hover()});
-    let v=if !enabled {&ui.visuals().widgets.noninteractive} else {ui.style().interact(&response)};
     let p=ui.painter();
-    let dark=ui.visuals().dark_mode;
-    let bg=if name=="send" {send_fill(dark)} else if response.hovered() {if dark {Color32::from_rgb(101,108,99)} else {Color32::from_rgb(226,219,203)}} else if dark {Color32::from_rgb(83,89,82)} else {Color32::from_rgb(239,234,222)};
-    if name=="send"{p.rect_filled(rect.shrink(2.0),12.0,bg);}else if response.hovered()||response.is_pointer_button_down_on(){p.rect_filled(rect.shrink(3.0),10.0,bg);}
-    let color=if name=="send" {outgoing_ink(dark)} else if dark {Color32::from_rgb(230,234,240)} else {v.fg_stroke.color};
+    let colors=palette(ui.visuals().dark_mode);
+    if name=="send" {
+        p.rect_filled(rect.shrink(2.0),12.0,colors.send);
+    } else if enabled && (response.hovered() || response.is_pointer_button_down_on()) {
+        p.rect_filled(rect.shrink(3.0),10.0,colors.ripple);
+    }
+    let color=if name=="send" {colors.outgoing_ink} else if enabled {colors.fg} else {colors.muted};
     let c=rect.center();
     let at=|x:f32,y:f32| c+Vec2::new(x,y);
     let stroke=Stroke::new(1.8,color);
@@ -46,10 +46,10 @@ pub fn icon(ui:&mut egui::Ui, name:&str, enabled:bool) -> egui::Response {
 
 pub fn mode_icon(ui:&mut egui::Ui,kind:&str,selected:bool)->egui::Response{
     let (r,response)=ui.allocate_exact_size(Vec2::new(32.0,30.0),egui::Sense::click());
-    let dark=ui.visuals().dark_mode;
-    let bg=if selected{if dark{Color32::from_rgb(57,99,63)}else{Color32::from_rgb(205,231,179)}}else{ui.visuals().widgets.inactive.bg_fill};
+    let colors=palette(ui.visuals().dark_mode);
+    let bg=if selected {colors.outgoing} else {colors.surface};
     let p=ui.painter();p.rect_filled(r,8.0,bg);
-    let color=if dark{Color32::from_rgb(235,240,233)}else{Color32::from_rgb(48,66,40)};
+    let color=if selected {colors.outgoing_ink} else {colors.fg};
     let stroke=Stroke::new(1.8,color);let c=r.center();
     if kind=="grid"{for x in [-6.0,6.0]{for y in [-6.0,6.0]{p.rect_stroke(egui::Rect::from_center_size(c+Vec2::new(x,y),Vec2::splat(8.0)),2.0,stroke,egui::StrokeKind::Inside);}}}
     else if kind=="attach"{p.line(vec![c+Vec2::new(-7.0,0.0),c+Vec2::new(7.0,0.0)],stroke);p.line_segment([c+Vec2::new(0.0,-7.0),c+Vec2::new(0.0,7.0)],stroke);}
@@ -57,14 +57,14 @@ pub fn mode_icon(ui:&mut egui::Ui,kind:&str,selected:bool)->egui::Response{
     response
 }
 pub fn pill(ui:&mut egui::Ui,label:&str,selected:bool)->egui::Response{
-    let dark=ui.visuals().dark_mode;
-    let fill=if selected{if dark{Color32::from_rgb(57,99,63)}else{Color32::from_rgb(205,231,179)}}else{ui.visuals().widgets.inactive.bg_fill};
-    ui.add(egui::Button::new(egui::RichText::new(label).size(14.0)).fill(fill).corner_radius(10).min_size(Vec2::new(44.0,26.0)))
+    let colors=palette(ui.visuals().dark_mode);
+    let fill=if selected {colors.outgoing} else {colors.surface};
+    ui.add(egui::Button::new(egui::RichText::new(label).size(14.0).color(if selected {colors.outgoing_ink} else {colors.fg})).fill(fill).corner_radius(10).min_size(Vec2::new(44.0,26.0)))
 }
 pub fn file_tile(ui:&mut egui::Ui,size:Vec2,name:&str){
-    let (r,_)=ui.allocate_exact_size(size,egui::Sense::hover());let p=ui.painter();let dark=ui.visuals().dark_mode;
-    p.rect_filled(r,10.0,if dark{Color32::from_rgb(45,50,44)}else{Color32::from_rgb(229,234,220)});
-    let c=r.center();let color=if dark{Color32::from_rgb(172,210,150)}else{Color32::from_rgb(79,116,58)};
+    let (r,_)=ui.allocate_exact_size(size,egui::Sense::hover());let p=ui.painter();let colors=palette(ui.visuals().dark_mode);
+    p.rect_filled(r,10.0,colors.bg);
+    let c=r.center();let color=colors.accent;
     let scale=(size.y/100.0).clamp(0.6,1.0);
     let at=|x:f32,y:f32|c+Vec2::new(x,y)*scale;
     p.line(vec![at(-21.0,-35.0),at(8.0,-35.0),at(21.0,-22.0),at(21.0,33.0),at(-21.0,33.0),at(-21.0,-35.0)],Stroke::new(2.0,color));
@@ -217,8 +217,9 @@ impl InlineCache {
             let dst=egui::Rect::from_center_size(r.center(),size*factor);
             p.image(t.id(),dst,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.0,1.0)),Color32::WHITE);
         } else {
-            p.rect_filled(r,9.0,Color32::from_rgb(57,57,60));
-            p.text(r.center(),egui::Align2::CENTER_CENTER,if kind==Kind::Video {"Видео"} else {"Фото"},egui::FontId::proportional(14.0),Color32::LIGHT_GRAY);
+            let colors=palette(ui.visuals().dark_mode);
+            p.rect_filled(r,9.0,colors.surface);
+            p.text(r.center(),egui::Align2::CENTER_CENTER,if kind==Kind::Video {"Видео"} else {"Фото"},egui::FontId::proportional(14.0),colors.muted);
         }
         if kind==Kind::Video {
             let c=r.center();p.circle_filled(c,21.0,Color32::from_black_alpha(160));
@@ -241,9 +242,9 @@ pub fn device(ui:&mut egui::Ui,name:&str,size:f32) {
 pub fn device_with_kind(ui:&mut egui::Ui,k:u8,size:f32) -> egui::Response {
     let (r,response)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::click());
     let p=ui.painter();let center=r.center();let k=k.min(3);let q=size/44.0;
-    let colors=[Color32::from_rgb(65,91,57),Color32::from_rgb(62,65,70),Color32::from_rgb(74,76,80),Color32::from_rgb(59,80,54)];
-    p.circle_filled(center,size*0.49,colors[k as usize]);
-    let stroke=Stroke::new(1.9*q,Color32::from_rgb(239,242,235));
+    let colors=palette(ui.visuals().dark_mode);
+    p.circle_filled(center,size*0.49,colors.outgoing);
+    let stroke=Stroke::new(1.9*q,colors.fg);
     let at=|x:f32,y:f32|center+Vec2::new(x*q,y*q);
     let shape=|w:f32,h:f32|egui::Rect::from_center_size(center,Vec2::new(w*q,h*q));
     match k {
@@ -255,7 +256,8 @@ pub fn device_with_kind(ui:&mut egui::Ui,k:u8,size:f32) -> egui::Response {
 }
 pub fn presence(ui:&mut egui::Ui,online:bool) {
     ui.horizontal(|ui|{
-        let color=if online {if ui.visuals().dark_mode{Color32::from_rgb(115,215,119)}else{Color32::from_rgb(39,125,49)}}else{Color32::from_rgb(146,153,163)};
+        let colors=palette(ui.visuals().dark_mode);
+        let color=if online {colors.accent} else {colors.muted};
         let (r,_)=ui.allocate_exact_size(Vec2::splat(8.0),egui::Sense::hover());ui.painter().circle_filled(r.center(),3.4,color);
         ui.label(egui::RichText::new(if online {"В сети"}else{"Не в сети"}).size(12.0).color(color));
     });

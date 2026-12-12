@@ -188,8 +188,8 @@ jobs:
             RELEASE_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" --jq .id)
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
               -F tag_name="v$VERSION" -F target_commitish="$GITHUB_SHA" \
-              -F name="Интерком 1.5" -F body="$(cat dist/notes.md)" \
+              -F name="Интерком 2.0" -F body="$(cat dist/notes.md)" \
               -F draft=false -F prerelease=false
           else
-            gh release create "v$VERSION" dist/Intercom-Windows-x64.exe dist/Intercom-Android-arm64.apk --target "$GITHUB_SHA" --title "Интерком 1.5" --notes-file dist/notes.md "${args[@]}"
+            gh release create "v$VERSION" dist/Intercom-Windows-x64.exe dist/Intercom-Android-arm64.apk --target "$GITHUB_SHA" --title "Интерком 2.0" --notes-file dist/notes.md "${args[@]}"
           fi
